@@ -283,6 +283,12 @@ main {
   white-space: nowrap;
 }
 
+/* Several job types ("Full-time / Part-time / Internship") may be longer
+   than a phone's card: that one item can wrap. */
+.job-facts > .fact-types {
+  white-space: normal;
+}
+
 .job-facts > span:not(:last-child)::after {
   content: "·";
   margin: 0 0.4em;
@@ -1651,5 +1657,37 @@ body.profile-view #profileLink {
   /* "People open to work" drops to its own line; the switch keeps right. */
   .lang-switch {
     margin-left: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Two rows: the name and the account on top; "People open to work" and the
+     language switch under them. */
+  .auth-controls {
+    order: 2;
+    margin-left: auto;
+  }
+
+  /* A zero-height item a full row wide: everything after it starts a row. */
+  .header-top::after {
+    content: "";
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .header-top .header-link {
+    order: 4;
+    flex: 1 1 auto;
+    margin: 0 0 0.5rem;
+  }
+
+  .lang-switch {
+    order: 5;
+    margin: 0 0 0.5rem;
+    font-size: var(--text-sm);
+  }
+
+  .user-info {
+    gap: 0.6rem;
   }
 }
