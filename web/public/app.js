@@ -99,6 +99,7 @@ function updateAuthUI() {
   const feedSection = document.getElementById("feedSection");
   const digestSection = document.getElementById("digestSection");
 
+  document.body.classList.toggle("logged-in", isLoggedIn());
   if (isLoggedIn()) {
     const nudge = document.getElementById("loginNudge");
     if (nudge) nudge.hidden = true;

@@ -3,7 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hireme</title>
+  <title>Hireme.sk: EA jobs you can take from Slovakia</title>
+  <meta name="description" content="Every remote EA job you can take from Slovakia, ranked by how well it fits your CV. Getting an EA job can be hard. We are here to help." />
+  <meta property="og:title" content="Hireme.sk: EA jobs you can take from Slovakia" />
+  <meta property="og:description" content="Every remote EA job you can take from Slovakia, ranked by how well it fits your CV. Getting an EA job can be hard. We are here to help." />
+  <meta property="og:url" content="https://hireme.sk/" />
+  <meta property="og:type" content="website" />
+  <link rel="alternate" hreflang="en" href="https://hireme.sk/?lang=en" />
+  <link rel="alternate" hreflang="sk" href="https://hireme.sk/?lang=sk" />
   <!-- The notes and letter editor's own styles (bundled by server.ts), before
        ours so style.css can adjust them. -->
   <link rel="stylesheet" href="/editor.css" />
@@ -16,16 +23,25 @@
   <header>
     <div class="header-top">
       <h1>Hireme.sk</h1>
-      <a href="/people" class="header-link">People open to work</a>
+      <a href="/people" class="header-link" data-i18n="nav.people">People open to work</a>
+      <a id="langSwitch" href="?lang=sk" class="lang-switch" lang="sk" hreflang="sk" data-i18n="lang.switch">Slovensky</a>
       <div id="authControls" class="auth-controls">
-        <button id="loginBtn" class="btn btn--primary" hidden>Login</button>
+        <button id="loginBtn" class="btn btn--primary" data-i18n="nav.login" hidden>Log in</button>
         <span id="userInfo" class="user-info" hidden>
-          <a id="profileLink" href="#profile" class="profile-link">Your profile</a>
-          <button id="logoutBtn" class="btn btn--primary btn--small">Logout</button>
+          <a id="profileLink" href="#profile" class="profile-link" data-i18n="nav.profile">Your profile</a>
+          <button id="logoutBtn" class="btn btn--primary btn--small" data-i18n="nav.logout">Log out</button>
         </span>
       </div>
     </div>
-    <p class="subtitle">We highlight impactful opportunities for job seekers in Slovakia or anywhere in the world. Switch to the <a href="?layout=table">table view</a> to see everything as a sheet, or download it as CSV. Jobs come from these job boards: <a href="https://jobs.80000hours.org" target="_blank" rel="noopener">80,000 Hours</a>, <a href="https://jobs.probablygood.org" target="_blank" rel="noopener">Probably Good</a>, <a href="https://www.effectivealtruism.org/opportunities" target="_blank" rel="noopener">EA Opportunities Board</a> and <a href="https://animaladvocacycareers.org/job-board/" target="_blank" rel="noopener">Animal Advocacy Careers</a>. We plan to add local opportunities in Slovakia and more international sources.</p>
+    <section class="intro" aria-labelledby="introTitle">
+      <h2 id="introTitle" class="intro-title" data-i18n="intro.title">Getting an EA job can be hard. We are here to help.</h2>
+      <p class="intro-lead" data-i18n="intro.lead">Every remote EA job you can take from Slovakia, ranked by how well it fits your CV.</p>
+      <p class="intro-how" data-i18n-html="intro.how">Every day we collect jobs from 80,000 Hours, Probably Good, EA Opportunities Board and Animal Advocacy Careers. Log in and upload your CV: Claude scores how well each job fits you, so your best matches come first. You can also see everything as a <a href="?layout=table">table</a> or download it as CSV.</p>
+      <div class="intro-links">
+        <p data-i18n-html="intro.ea">New to effective altruism? It's about finding the best ways to help others and putting them into practice. Start with <a href="https://www.efektivnyaltruizmus.sk/">Efektívny altruizmus Slovensko</a>.</p>
+        <p data-i18n-html="intro.pauseai">Worried about where AI is heading? <a href="https://pauseai.sk/">PauseAI Slovensko</a> is a volunteer group asking for an international pause on training the most powerful AI systems.</p>
+      </div>
+    </section>
 
     <!-- Logged in only. Shown instead of the job list at #profile. -->
     <section id="profile" class="profile" aria-labelledby="profileTitle">
@@ -219,6 +235,7 @@
 
   <div id="empty" class="empty" role="status" hidden>No jobs match your filters.</div>
 
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

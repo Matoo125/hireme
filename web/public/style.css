@@ -20,10 +20,56 @@ h1 {
   font-weight: var(--weight-bold);
 }
 
-.subtitle {
-  margin: 0 0 1.25rem;
-  color: var(--muted);
+/* ── Intro ─────────────────────────────────────────────────────────────── */
+
+.intro {
+  margin: var(--space-2) 0 1.25rem;
+}
+
+.intro-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+
+.intro-lead {
+  margin: 0.2rem 0 0;
   font-size: var(--text-md);
+}
+
+.intro-how {
+  margin: var(--space-2) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intro-links {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--border-strong);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intro-links p {
+  margin: 0;
+}
+
+.intro-links p + p {
+  margin-top: var(--space-1);
+}
+
+/* Logged in, the list matters more than the pitch: headline and lead stay. */
+body.logged-in .intro-how,
+body.logged-in .intro-links {
+  display: none;
+}
+
+.lang-switch {
+  margin-right: 1rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 .controls {
@@ -1401,7 +1447,7 @@ body:not(.profile-view) #profile {
   display: none;
 }
 
-body.profile-view .subtitle,
+body.profile-view .intro,
 body.profile-view #setupChecklist,
 body.profile-view .controls,
 body.profile-view #detailToggles,
@@ -1598,5 +1644,12 @@ body.profile-view #profileLink {
 @media (max-width: 600px) {
   .profile-link {
     font-size: var(--text-sm);
+  }
+}
+
+@media (max-width: 600px) {
+  /* "People open to work" drops to its own line; the switch keeps right. */
+  .lang-switch {
+    margin-left: auto;
   }
 }
