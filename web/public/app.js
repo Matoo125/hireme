@@ -1544,10 +1544,11 @@ addJobForm?.addEventListener("submit", async (e) => {
 });
 
 // Granular, global control over which detail sections cards show:
-// job board tags (source badges), salary, description, and topic tags.
+// job board tags (source badges), description, and topic tags. (Salary is
+// always in the facts row.)
 // Every card respects the same settings - there's no per-card override.
 const DETAIL_SETTINGS_KEY = "jobBoard.detailSettings";
-const DETAIL_KEYS = ["sources", "salary", "description", "tags"];
+const DETAIL_KEYS = ["sources", "description", "tags"];
 
 function loadDetailSettings() {
   let saved = {};
@@ -1915,14 +1916,19 @@ function sortJobs(list, mode) {
     case "posted_asc":
       sorted.sort((a, b) => (a.publication_date || "").localeCompare(b.publication_date || ""));
       break;
-    case "closing_soon":
+    case "closing_soon": {
+      // Deadlines already past count as none: they go last, not first.
+      const today = new Date().toISOString().slice(0, 10);
+      const open = (job) => (job.close_date && job.close_date >= today ? job.close_date : "");
       sorted.sort((a, b) => {
-        if (!a.close_date && !b.close_date) return 0;
-        if (!a.close_date) return 1;
-        if (!b.close_date) return -1;
-        return a.close_date.localeCompare(b.close_date);
+        const ca = open(a), cb = open(b);
+        if (!ca && !cb) return 0;
+        if (!ca) return 1;
+        if (!cb) return -1;
+        return ca.localeCompare(cb);
       });
       break;
+    }
     case "org":
       sorted.sort((a, b) => (a.organization_name || "").localeCompare(b.organization_name || ""));
       break;
@@ -1961,12 +1967,70 @@ function buildSourceRow(job) {
   return row;
 }
 
-function buildSalaryRow(job) {
-  if (!job.salary_range) return null;
-  const salary = document.createElement("div");
-  salary.className = "job-salary";
-  salary.textContent = job.salary_range;
-  return salary;
+// "$150K–$350K/yr" from the parsed salary columns; "" when there's nothing
+// to compare ("Competitive", or no salary given).
+const SALARY_PERIODS = { year: "/yr", month: "/mo", week: "/wk", day: "/day", hour: "/hr", total: "" };
+
+function formatSalaryShort(job) {
+  if (job.salary_period === "unpaid") return "Unpaid";
+  const min = Number(job.salary_min) || 0;
+  const max = Number(job.salary_max) || 0;
+  if (!min && !max) return "";
+  let money;
+  try {
+    const fmt = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: job.salary_currency || "USD",
+      notation: "compact",
+      maximumFractionDigits: 0,
+    });
+    money = (n) => fmt.format(n);
+  } catch {
+    money = (n) => `${n.toLocaleString("en")} ${job.salary_currency || ""}`.trim();
+  }
+  const amount = min && max && min !== max ? `${money(min)}–${money(max)}`
+    : min ? money(min)
+    : `up to ${money(max)}`;
+  return amount + (SALARY_PERIODS[job.salary_period] ?? "");
+}
+
+// "Entry–Senior" from the board's levels ("Mid (5–9y); Senior (10y+)"), in
+// order; "" for "Multiple levels" or nothing.
+const LEVELS = ["Entry", "Junior", "Mid", "Senior"];
+
+function formatLevels(job) {
+  const text = job.experience || "";
+  const found = LEVELS.filter((level) => text.includes(level));
+  if (!found.length) return "";
+  const range = found.length === 1 ? found[0] : `${found[0]}–${found.at(-1)}`;
+  return range + " level";
+}
+
+// The one-line summary under the organization: what kind of job, in which
+// cause, at what level and pay, whether it's open to Europe, and the deadline.
+function buildFactsRow(job) {
+  const row = document.createElement("p");
+  row.className = "job-facts";
+  const add = (text, className, title) => {
+    if (!text) return;
+    const span = document.createElement("span");
+    span.textContent = text;
+    if (className) span.className = className;
+    if (title) span.title = title;
+    row.appendChild(span);
+  };
+  add((job.job_type || "").split(";").map((t) => t.trim()).filter(Boolean).join(" / "));
+  add((job.cause_area || "").split(";")[0].trim());
+  const levels = formatLevels(job);
+  add(levels, levels.startsWith("Entry") ? "fact-good" : "", job.experience);
+  add(formatSalaryShort(job), "", job.salary_range);
+  if (job.europe === "yes") add("Open to Europe", "fact-good", job.europe_reason || "Claude read the posting: someone living in Europe can take it");
+  if (job.close_date && !job.closed) {
+    const date = parseDate(job.close_date);
+    const days = date ? daysBetween(new Date(), date) : Infinity;
+    add(formatCloses(job.close_date), days >= 0 && days <= 7 ? "fact-urgent" : "", `Closes: ${job.close_date}`);
+  }
+  return row.childElementCount ? row : null;
 }
 
 function buildDescriptionBlock(job) {
@@ -2120,6 +2184,8 @@ function jobCard(job) {
     org.textContent = job.organization_name || "Unknown organization";
   }
   titleWrap.appendChild(org);
+  const facts = buildFactsRow(job);
+  if (facts) titleWrap.appendChild(facts);
 
   const fit = fitScores.get(job.id);
   if (fit) {
@@ -2149,7 +2215,6 @@ function jobCard(job) {
   meta.className = "job-meta";
   const parts = [];
   if (job.publication_date) parts.push(formatPosted(job.publication_date));
-  if (job.close_date) parts.push(formatCloses(job.close_date));
   meta.textContent = parts.join(" · ");
   const titleParts = [];
   if (job.publication_date) titleParts.push(`Posted: ${job.publication_date}`);
@@ -2222,7 +2287,6 @@ function jobCard(job) {
 
   const sections = {
     sources: buildSourceRow(job),
-    salary: buildSalaryRow(job),
     description: buildDescriptionBlock(job),
     tags: buildTagsRow(job, { collapse: true }),
   };

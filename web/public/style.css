@@ -223,6 +223,36 @@ main {
   color: inherit;
 }
 
+/* "Full-time · AI safety · Mid level · $90K/yr · Open to Europe · Closes in 5 days" */
+.job-facts {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+/* Items wrap whole: never "Open to" on one line and "Europe" on the next. */
+.job-facts > span {
+  white-space: nowrap;
+}
+
+.job-facts > span:not(:last-child)::after {
+  content: "·";
+  margin: 0 0.4em;
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.job-facts .fact-good {
+  color: var(--success-fg);
+}
+
+.job-facts .fact-urgent {
+  color: var(--warning-fg);
+  font-weight: var(--weight-medium);
+}
+
 .job-fit {
   margin: 0.35rem 0 0;
   font-size: var(--text-sm);
@@ -317,12 +347,6 @@ main {
   }
 }
 
-.job-salary {
-  display: inline-block;
-  margin-top: 0.6rem;
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
 
 .job-desc-wrap {
   margin-top: 0.6rem;
