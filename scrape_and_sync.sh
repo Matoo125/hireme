@@ -22,9 +22,15 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-# NAME's value from a NAME=value line in .env (quotes around it dropped).
+# NAME's value from a NAME=value line in .env, else in the shared key file
+# (KEYS_FILE, default ~/keys.env); quotes around it dropped.
 from_env_file() {
-    sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+    local f v
+    for f in .env "${KEYS_FILE:-$HOME/keys.env}"; do
+        v=$(sed -n "s/^$1=//p" "$f" 2>/dev/null | tail -n 1)
+        [ -n "$v" ] && break
+    done
+    printf '%s\n' "$v" | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 
 HEALTHCHECK_URL=${HEALTHCHECK_URL:-$(from_env_file HEALTHCHECK_URL)}

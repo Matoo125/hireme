@@ -307,11 +307,13 @@ them. Everyone else sees no change.
 - Who gets scored: the user ids in `FIT_USER_IDS` (comma-separated) who have
   uploaded a CV. Your id is the `sub` of your altfresh login.
 - `scrape_and_sync.sh` runs it after each scrape when `FIT_USER_IDS` is set,
-  with `ANTHROPIC_API_KEY`; both can go in the repo's `.env` on the server:
+  with `ANTHROPIC_API_KEY`. `FIT_USER_IDS` goes in the repo's `.env` on the
+  server; API keys go in the shared `~/keys.env`, which the systemd units load
+  and `scrape_and_sync.sh` falls back to (the repo's `.env` still wins if set):
 
   ```
-  FIT_USER_IDS=7
-  ANTHROPIC_API_KEY=sk-ant-...
+  FIT_USER_IDS=7               # .env
+  ANTHROPIC_API_KEY=sk-ant-... # ~/keys.env
   ```
 
 - Only jobs without a score are scored (the new ones each day); uploading a new
@@ -393,12 +395,12 @@ seen since they confirmed, never the same job twice). Nothing else is sent.
   mail scanners following links don't act for anyone. Each digest has a
   one-click `List-Unsubscribe` header too.
 - `scrape_and_sync.sh` runs `web/digest.ts` after fit scoring when
-  `RESEND_API_KEY` is set (environment or `.env`); `bun run digest.ts
+  `RESEND_API_KEY` is set (environment, `.env` or `~/keys.env`); `bun run digest.ts
   --dry-run` (in `web/`) says who would get what without sending.
 
 Setup: verify `hireme.sk` as a sending domain in Resend, then set
-`RESEND_API_KEY` in the repo's `.env` (for the timer) and in the web server's
-environment (for confirmation emails). `DIGEST_FROM` overrides the sender
+`RESEND_API_KEY` in `~/keys.env`, which both the timer and the web server
+(for confirmation emails) load. `DIGEST_FROM` overrides the sender
 (default `Hireme <jobs@hireme.sk>`). Settings are in `data/digests/<id>.json`.
 
 ## Hand corrections
