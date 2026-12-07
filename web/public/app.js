@@ -60,14 +60,214 @@ function handleAuthCallback() {
   }
 }
 
-// Replaced in tests, which can't follow the redirect.
-let loginRedirect = (url) => { window.location.href = url; };
-
 function login() {
+  location.hash = "login";
+}
+
+// ── Login page (#login) ──────────────────────────────────────────────────────
+// Hireme's own form, against the shared account server (the same calls as
+// @altfresh/auth-client). The session token comes back in `set-auth-token`.
+
+class AuthError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function authCall(path, body) {
+  let res;
   try {
-    sessionStorage.setItem(RETURN_KEY, window.location.search);
+    res = await fetch(`${AUTH_URL}/auth${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new AuthError(0, "NETWORK", t("login.err.network"));
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new AuthError(res.status, data?.code, data?.message || `HTTP ${res.status}`);
+  return { token: res.headers.get("set-auth-token"), data };
+}
+
+const LOGIN_MODES = ["login", "register", "forgot", "reset"];
+let loginMode = "login";
+// From an emailed reset link (/?reset=1&token=…), kept until the new password is sent.
+let resetToken = null;
+let loginModePreset = false;
+
+function loginEl(name) {
+  return document.getElementById("loginForm").elements[name];
+}
+
+function setLoginMessage(kind, text) {
+  const error = document.getElementById("loginError");
+  const notice = document.getElementById("loginNotice");
+  error.hidden = kind !== "error";
+  notice.hidden = kind !== "notice";
+  if (kind === "error") error.textContent = text;
+  if (kind === "notice") notice.textContent = text;
+}
+
+function setLoginMode(mode, { keepMessage = false } = {}) {
+  loginMode = mode;
+  const section = document.getElementById("login");
+  section.dataset.mode = mode;
+  for (const el of section.querySelectorAll("[data-mode]")) {
+    el.hidden = !el.dataset.mode.split(" ").includes(mode);
+  }
+  // Keyed, so a language switch redraws them for this mode.
+  section.querySelector(".login-title").dataset.i18n = `login.title.${mode}`;
+  section.querySelector(".login-help").dataset.i18n = `login.help.${mode}`;
+  document.getElementById("loginSubmit").dataset.i18n = `login.submit.${mode}`;
+  document.getElementById("loginPasswordLabel").dataset.i18n = mode === "reset" ? "login.newPassword" : "login.password";
+  for (const el of section.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+  loginEl("password").autocomplete = mode === "login" ? "current-password" : "new-password";
+  if (!keepMessage) setLoginMessage(null);
+}
+
+function focusLoginField() {
+  const first = [...document.querySelectorAll("#loginForm .login-field")].find((el) => !el.hidden);
+  first?.querySelector("input")?.focus({ preventScroll: true });
+}
+
+// Accounts made here get a username from the email (the shared server wants
+// one, and it's what altfresh.sk logs in with): letters, digits, . _ - only.
+function usernameFromEmail(email, attempt) {
+  let base = email.split("@")[0].toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 24);
+  if (base.length < 3) base = `user${base}`;
+  return attempt ? `${base}${Math.floor(100 + Math.random() * 900)}` : base;
+}
+
+function loginErrorText(err) {
+  if (err.code === "NETWORK") return err.message;
+  if (err.status === 429) return t("login.err.tooMany");
+  if (loginMode === "login" && (err.status === 401 || err.status === 400)) return t("login.err.wrong");
+  if (/EXISTS/i.test(err.code || "")) return t("login.err.exists");
+  if (/PASSWORD_TOO_SHORT/i.test(err.code || "")) return t("login.err.short");
+  if (/INVALID_EMAIL/i.test(err.code || "")) return t("login.err.email");
+  if (loginMode === "reset" && /TOKEN/i.test(err.code || "")) return t("login.err.resetLink");
+  return t("login.err.other", { msg: err.message });
+}
+
+// Signed in: keep the token and reload through the same path the old
+// redirect used, so liked and hidden jobs are merged into the account.
+function finishLogin(token, user) {
+  const name = user?.name || user?.displayUsername || user?.username || "";
+  try {
+    sessionStorage.setItem(RETURN_KEY, location.search);
   } catch {}
-  loginRedirect(`${AUTH_URL}/?redirect=${encodeURIComponent(window.location.origin)}`);
+  history.replaceState(null, "", `${location.pathname}${location.search}#token=${encodeURIComponent(token)}&user=${encodeURIComponent(name)}`);
+  loginReload();
+}
+
+// Replaced in tests, which can't reload.
+let loginReload = () => location.reload();
+
+async function submitLogin() {
+  const value = (name) => loginEl(name).value.trim();
+  const password = loginEl("password").value;
+  const emailOk = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+  if (loginMode === "login") {
+    const id = value("identifier");
+    if (!id || !password) throw new AuthError(0, "LOCAL", t("login.err.missing"));
+    // Usernames may contain "@" (old accounts), so an email that fails is tried as one.
+    let result;
+    try {
+      result = id.includes("@")
+        ? await authCall("/sign-in/email", { email: id, password })
+        : await authCall("/sign-in/username", { username: id, password });
+    } catch (err) {
+      if (!id.includes("@") || err.status !== 401) throw err;
+      result = await authCall("/sign-in/username", { username: id, password });
+    }
+    finishLogin(result.token, result.data?.user);
+  } else if (loginMode === "register") {
+    const name = value("name");
+    const email = value("email");
+    if (!name || !email || !password) throw new AuthError(0, "LOCAL", t("login.err.missing"));
+    if (!emailOk(email)) throw new AuthError(0, "LOCAL", t("login.err.email"));
+    if (password.length < 8) throw new AuthError(0, "LOCAL", t("login.err.short"));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const username = usernameFromEmail(email, attempt);
+        const { token, data } = await authCall("/sign-up/email", {
+          name, email, password, username, callbackURL: `${location.origin}/`,
+        });
+        if (!token) throw new AuthError(0, "NO_TOKEN", "no session token");
+        finishLogin(token, data?.user ?? { name });
+        return;
+      } catch (err) {
+        if (!/USERNAME/i.test(err.code || "") || attempt >= 3) throw err;
+      }
+    }
+  } else if (loginMode === "forgot") {
+    const email = value("email");
+    if (!emailOk(email)) throw new AuthError(0, "LOCAL", t("login.err.email"));
+    await authCall("/request-password-reset", { email, redirectTo: `${location.origin}/?reset=1` });
+    // The same answer whether or not the address has an account.
+    setLoginMode("login");
+    loginEl("identifier").value = email;
+    setLoginMessage("notice", t("login.sent"));
+  } else {
+    if (!resetToken) throw new AuthError(0, "LOCAL", t("login.err.resetLink"));
+    if (password.length < 8) throw new AuthError(0, "LOCAL", t("login.err.short"));
+    await authCall("/reset-password", { token: resetToken, newPassword: password });
+    resetToken = null;
+    loginEl("password").value = "";
+    setLoginMode("login");
+    setLoginMessage("notice", t("login.resetDone"));
+  }
+}
+
+document.getElementById("loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("loginSubmit");
+  if (button.disabled) return;
+  setLoginMessage(null);
+  button.disabled = true;
+  button.textContent = t("login.working");
+  try {
+    await submitLogin();
+  } catch (err) {
+    setLoginMessage("error", err.code === "LOCAL" ? err.message : loginErrorText(err));
+  } finally {
+    button.disabled = false;
+    button.textContent = t(button.dataset.i18n);
+  }
+});
+
+for (const button of document.querySelectorAll("#login [data-goto]")) {
+  button.addEventListener("click", () => {
+    // Carry a typed email across, so it needn't be typed twice.
+    const typed = loginEl("email").value || (loginEl("identifier").value.includes("@") ? loginEl("identifier").value : "");
+    setLoginMode(button.dataset.goto);
+    if (typed && !loginEl("email").value) loginEl("email").value = typed;
+    focusLoginField();
+  });
+}
+
+/** Landing from an emailed reset link: /?reset=1&token=… (or &error=… if it was bad). */
+function handleResetLink() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has("reset")) return;
+  const token = params.get("token");
+  params.delete("reset");
+  params.delete("token");
+  params.delete("error");
+  const search = params.toString();
+  history.replaceState(null, "", `${location.pathname}${search ? `?${search}` : ""}#login`);
+  loginModePreset = true;
+  if (token) {
+    resetToken = token;
+    setLoginMode("reset");
+  } else {
+    setLoginMode("forgot");
+    setLoginMessage("error", t("login.err.resetLink"));
+  }
 }
 
 function logout() {
@@ -887,12 +1087,20 @@ let profileScrollTarget = null;
 
 function showRoute() {
   const profile = location.hash === "#profile" && isLoggedIn();
-  const was = document.body.classList.contains("profile-view");
+  const loginPage = location.hash === "#login" && !isLoggedIn();
+  const was = document.body.classList.contains("profile-view") || document.body.classList.contains("login-view");
   document.body.classList.toggle("profile-view", profile);
-  if (profile && profileScrollTarget) {
+  document.body.classList.toggle("login-view", loginPage);
+  if (loginPage && !was) {
+    // A fresh visit starts at "Log in"; a reset link has already chosen its mode.
+    if (!loginModePreset) setLoginMode("login");
+    loginModePreset = false;
+    window.scrollTo(0, 0);
+    focusLoginField();
+  } else if (profile && profileScrollTarget) {
     document.getElementById(profileScrollTarget)?.scrollIntoView({ block: "start" });
     profileScrollTarget = null;
-  } else if (profile !== was) {
+  } else if ((profile || loginPage) !== was) {
     window.scrollTo(0, 0);
   }
 }
@@ -939,6 +1147,8 @@ document.getElementById("addJobToggle").addEventListener("click", (e) => {
 
 // Auth event listeners
 handleAuthCallback();
+setLoginMode("login");
+handleResetLink();
 document.getElementById("loginBtn").addEventListener("click", login);
 document.getElementById("logoutBtn").addEventListener("click", logout);
 document.getElementById("cvUploadBtn").addEventListener("click", uploadCv);
@@ -1806,7 +2016,7 @@ function isTypingTarget(el) {
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
   if (isTypingTarget(e.target) || layoutEl.value === "table") return;
-  if (document.body.classList.contains("profile-view")) return;
+  if (document.body.classList.contains("profile-view") || document.body.classList.contains("login-view")) return;
   const cards = [...jobsEl.querySelectorAll("article.job")];
   const index = cards.findIndex((c) => c.dataset.id === selectedJobId);
   const id = index >= 0 ? selectedJobId : null;

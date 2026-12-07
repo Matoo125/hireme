@@ -156,6 +156,50 @@
       </section>
     </section>
 
+    <!-- Logged out only. Shown instead of the job list at #login. One form,
+         four modes (login, register, forgot, reset); app.js picks the fields. -->
+    <section id="login" class="login" aria-labelledby="loginTitle">
+      <a href="#" class="profile-back" data-i18n="profile.back">← Back to jobs</a>
+      <div class="profile-group login-card">
+        <h2 id="loginTitle" class="login-title" data-i18n="login.title.login">Log in</h2>
+        <p class="profile-help login-help" data-i18n="login.help.login">Log in to get fit scores for your CV, email alerts and a tracker for your applications.</p>
+        <form id="loginForm" class="login-form" novalidate>
+          <label class="login-field" data-mode="register">
+            <span data-i18n="login.name">Your name</span>
+            <input type="text" name="name" autocomplete="name" maxlength="100" />
+          </label>
+          <label class="login-field" data-mode="login">
+            <span data-i18n="login.identifier">Email or username</span>
+            <input type="text" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" />
+          </label>
+          <label class="login-field" data-mode="register forgot">
+            <span data-i18n="login.email">Email</span>
+            <input type="email" name="email" autocomplete="email" autocapitalize="none" spellcheck="false" />
+          </label>
+          <label class="login-field" data-mode="login register reset">
+            <span id="loginPasswordLabel" data-i18n="login.password">Password</span>
+            <input type="password" name="password" autocomplete="current-password" />
+            <small class="login-hint" data-mode="register reset" data-i18n="login.passwordHint">At least 8 characters.</small>
+          </label>
+          <p id="loginError" class="cv-status cv-status--error" role="alert" hidden></p>
+          <p id="loginNotice" class="cv-status login-notice" role="status" hidden></p>
+          <button type="submit" id="loginSubmit" class="btn btn--primary login-submit" data-i18n="login.submit.login">Log in</button>
+        </form>
+        <p class="login-switch" data-mode="login">
+          <button type="button" class="btn btn--link" data-goto="forgot" data-i18n="login.toForgot">Forgot your password?</button>
+        </p>
+        <p class="login-switch" data-mode="login">
+          <span data-i18n="login.newHere">New here?</span>
+          <button type="button" class="btn btn--link" data-goto="register" data-i18n="login.toRegister">Create an account</button>
+        </p>
+        <p class="login-switch" data-mode="register forgot reset">
+          <span data-mode="register" data-i18n="login.haveAccount">Already have an account?</span>
+          <button type="button" class="btn btn--link" data-goto="login" data-i18n="login.toLogin">Log in</button>
+        </p>
+        <p class="login-footnote" data-i18n-html="login.shared">The account is shared with <a href="https://altfresh.sk/">altfresh.sk</a>: if you have one there, log in with it.</p>
+      </div>
+    </section>
+
     <!-- Logged in, until every step is done or it's hidden. -->
     <section id="setupChecklist" class="setup" aria-labelledby="setupTitle" hidden>
       <div class="setup-head">

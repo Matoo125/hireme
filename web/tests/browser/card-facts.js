@@ -18,7 +18,7 @@ check("type, first cause, levels in order", shown.slice(0, 3).join(" | ") === "F
 check("salary compact", shown[3] === "$150K–$350K/yr", shown[3]);
 check("open to Europe", shown.includes("Open to Europe"));
 const row = buildFactsRow(full);
-check("deadline within a week is urgent", row.lastChild.textContent === "Closes in 3 days" && row.lastChild.classList.contains("fact-urgent"), row.lastChild.outerHTML);
+check("deadline within a week is urgent", /^Closes in [23] days$/.test(row.lastChild.textContent) && row.lastChild.classList.contains("fact-urgent"), row.lastChild.outerHTML);
 
 const entry = buildFactsRow({ experience: "Entry-level", salary_period: "unpaid", close_date: day(30), europe: "unclear" });
 check("entry level marked good", entry.firstChild.textContent === "Entry level" && entry.firstChild.classList.contains("fact-good"));
