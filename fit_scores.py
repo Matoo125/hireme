@@ -2,8 +2,9 @@
 """
 Score how well each job in jobs.csv fits a user's CV, with Claude.
 
-For each user id in FIT_USER_IDS (comma-separated, or --users) who has
-uploaded a CV (data/cv/<id>.pdf), every job without a score gets one: 0-100
+For each user id in FIT_USER_IDS (comma-separated, or --users; "all" means
+everyone who has uploaded a CV, oldest first, at most FIT_MAX_USERS of them)
+who has uploaded a CV (data/cv/<id>.pdf), every job without a score gets one: 0-100
 and a one-sentence reason, kept in data/fit/<id>.json and served to that user
 by the web app (GET /api/fit). Only new jobs are scored on a normal day; a new
 CV rescores everything. Scores of jobs no longer listed are dropped. Each job
@@ -23,6 +24,7 @@ Needs ANTHROPIC_API_KEY (or another credential the SDK finds).
 import argparse
 import base64
 import csv
+import fcntl
 import hashlib
 import json
 import os
@@ -39,6 +41,9 @@ MODEL = "claude-haiku-5-5"
 # 2 = the full posting instead of the board's summary.
 INPUT_VERSION = 2
 SAVE_EVERY = 20
+# With "all": how many users one run scores at most, so a wave of sign-ups
+# can't run up the bill unnoticed (the rest are named in the output).
+DEFAULT_MAX_USERS = 100
 
 SYSTEM = """You help one job seeker decide which job listings are worth their time.
 You get their CV, then one job listing. Judge how well the job fits this person:
@@ -140,13 +145,42 @@ class Scorer:
         return {"score": response.parsed_output.score, "reason": response.parsed_output.reason.strip()}
 
 
+def resolve_users(spec, data_dir, max_users=DEFAULT_MAX_USERS):
+    """The user ids a --users value names: a comma-separated list, or "all"
+    for everyone with a CV (oldest upload first, at most max_users)."""
+    if spec.strip().lower() != "all":
+        return [u.strip() for u in spec.split(",") if u.strip()]
+    cvs = sorted((data_dir / "cv").glob("*.pdf"), key=lambda p: (p.stat().st_mtime, p.stem))
+    users = [p.stem for p in cvs]
+    if len(users) > max_users:
+        print(f"!!! {len(users)} users have a CV; scoring the first {max_users} (FIT_MAX_USERS). "
+              f"Not scored: {', '.join(users[max_users:])}")
+    return users[:max_users]
+
+
 def score_user(user_id, jobs, data_dir, dry_run=False, workers=4, client=None):
     """Score user_id's missing jobs. Returns (scored, failed); (0, 0) for a
-    user without a CV. `client` is for tests; by default an Anthropic client."""
+    user without a CV, or one another run is scoring right now. `client` is
+    for tests; by default an Anthropic client."""
     cv_path = data_dir / "cv" / f"{user_id}.pdf"
     if not cv_path.exists():
         print(f"User {user_id}: no CV uploaded, skipped")
         return 0, 0
+    if dry_run:
+        return _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client)
+    # One run per user at a time: the daily run and one started by a CV
+    # upload would otherwise pay twice and overwrite each other's file.
+    (data_dir / "fit").mkdir(parents=True, exist_ok=True)
+    with open(data_dir / "fit" / f"{user_id}.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"User {user_id}: already being scored by another run, skipped")
+            return 0, 0
+        return _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client)
+
+
+def _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client):
     cv_pdf = cv_path.read_bytes()
     cv_hash = hashlib.sha256(cv_pdf).hexdigest()
     fit_path = data_dir / "fit" / f"{user_id}.json"
@@ -171,29 +205,44 @@ def score_user(user_id, jobs, data_dir, dry_run=False, workers=4, client=None):
     def save():
         write_json(fit_path, {"cv": cv_hash, "model": MODEL, "input": INPUT_VERSION, "scores": scores})
 
+    # Failures no other job would get past: a bad key, no connection.
+    fatal = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.APIConnectionError)
+    fatal_error = None
+
     def run(job):
         try:
-            return job, scorer.score(job)
+            return job, scorer.score(job), None
         # ValueError: output that doesn't parse (cut off by max_tokens, say).
         except (anthropic.APIError, ValueError) as exc:
             print(f"  {job['id']}: {exc}", file=sys.stderr)
-            return job, None
+            return job, None, exc
 
     # The first request alone writes the CV to the prompt cache; the rest
     # read it from there.
     first, rest = todo[:1], todo[1:]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for batch in (first, rest):
-            for job, result in pool.map(run, batch):
+            if fatal_error:
+                # Every other job would fail the same way: don't send them.
+                failed += len(batch)
+                continue
+            for job, result, exc in pool.map(run, batch):
                 if result is None:
                     failed += 1
+                    if isinstance(exc, fatal):
+                        fatal_error = exc
                     continue
                 scores[job["id"]] = {**result, "scored_at": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
                 done += 1
                 if done % SAVE_EVERY == 0:
                     save()
-    save()
+    # Nothing scored and nothing before (a bad key, say): no file, so the app
+    # keeps saying "no fit scores yet" instead of showing an empty list.
+    if done or saved:
+        save()
     u = scorer.usage
+    if fatal_error:
+        print(f"  stopped after the first request failed: {fatal_error}", file=sys.stderr)
     print(f"  scored {done}, failed {failed}; tokens: {u['input']} input, {u['cache_read']} cache read, "
           f"{u['cache_write']} cache write, {u['output']} output")
     return done, failed
@@ -224,16 +273,18 @@ def main():
     parser.add_argument("--jobs", default="jobs.csv")
     parser.add_argument("--data", default="data")
     parser.add_argument("--users", default=os.environ.get("FIT_USER_IDS", ""),
-                        help="comma-separated user ids (default: $FIT_USER_IDS)")
+                        help='comma-separated user ids, or "all" for everyone with a CV (default: $FIT_USER_IDS)')
+    parser.add_argument("--max-users", type=int, default=int(os.environ.get("FIT_MAX_USERS") or DEFAULT_MAX_USERS),
+                        help=f'with "all", score at most this many users (default: $FIT_MAX_USERS or {DEFAULT_MAX_USERS})')
     parser.add_argument("--dry-run", action="store_true", help="say what would be scored; call nothing")
     parser.add_argument("--evaluate", action="store_true", help="compare scores with liked and hidden jobs")
     args = parser.parse_args()
 
-    users = [u.strip() for u in args.users.split(",") if u.strip()]
+    data_dir = Path(args.data)
+    users = resolve_users(args.users, data_dir, args.max_users)
     if not users:
         print("No users to score (set FIT_USER_IDS or pass --users)")
         return
-    data_dir = Path(args.data)
     if args.evaluate:
         for user in users:
             evaluate(user, data_dir)

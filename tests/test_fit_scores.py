@@ -16,15 +16,18 @@ class FakeClient:
     """Answers messages.parse() with a score per job title; titles in
     `refuse` come back as refusals."""
 
-    def __init__(self, refuse=()):
+    def __init__(self, refuse=(), error=None):
         self.calls = []
         self.refuse = set(refuse)
+        self.error = error
         self.lock = threading.Lock()
         self.messages = SimpleNamespace(parse=self.parse)
 
     def parse(self, **kwargs):
         with self.lock:
             self.calls.append(kwargs)
+        if self.error:
+            raise self.error
         text = kwargs["messages"][0]["content"][1]["text"]
         title = text.split("Title: ")[1].split("\n")[0]
         usage = SimpleNamespace(input_tokens=100, cache_read_input_tokens=900,
@@ -122,6 +125,44 @@ class ScoreUser(unittest.TestCase):
             fit_scores.score_user("7", jobs("Analyst"), self.data, dry_run=True, client=FakeClient())
         self.assertIn("1 to score", out.getvalue())
         self.assertFalse((self.data / "fit").exists())
+
+
+    def test_bad_key_or_no_connection_stops_after_the_first_request(self):
+        import anthropic
+        error = anthropic.APIConnectionError(request=None)
+        client = FakeClient(error=error)
+        self.assertEqual(self.run_user(jobs("Analyst", "Lead", "Engineer"), client), (0, 3))
+        self.assertEqual(len(client.calls), 1)
+        self.assertFalse((self.data / "fit" / "7.json").exists())
+
+    def test_a_user_being_scored_elsewhere_is_skipped(self):
+        import fcntl
+        (self.data / "fit").mkdir()
+        with open(self.data / "fit" / "7.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            client = FakeClient()
+            self.assertEqual(self.run_user(jobs("Analyst"), client), (0, 0))
+            self.assertEqual(client.calls, [])
+        self.assertEqual(self.run_user(jobs("Analyst"), FakeClient()), (1, 0))
+
+
+class ResolveUsers(unittest.TestCase):
+    def test_list_or_everyone_with_a_cv_oldest_first_capped(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "cv").mkdir()
+            for i, user in enumerate(["9", "2", "14"]):
+                pdf = data / "cv" / f"{user}.pdf"
+                pdf.write_bytes(b"%PDF")
+                os.utime(pdf, (1000 + i, 1000 + i))
+            (data / "cv" / "2.json").write_text("{}")
+            self.assertEqual(fit_scores.resolve_users(" 2, 7 ", data), ["2", "7"])
+            self.assertEqual(fit_scores.resolve_users("all", data), ["9", "2", "14"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(fit_scores.resolve_users("ALL", data, max_users=2), ["9", "2"])
+            self.assertIn("Not scored: 14", out.getvalue())
 
 
 class Evaluate(unittest.TestCase):

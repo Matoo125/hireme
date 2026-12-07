@@ -305,14 +305,24 @@ them. Everyone else sees no change.
 - What it reads: the job's full posting when it could be fetched (above),
   else the board's summary.
 - Who gets scored: the user ids in `FIT_USER_IDS` (comma-separated) who have
-  uploaded a CV. Your id is the `sub` of your altfresh login.
+  uploaded a CV, or `all`: everyone with a CV, oldest upload first, at most
+  `FIT_MAX_USERS` (default 100) per run; the rest are named in the run's
+  output. Your id is the `sub` of your altfresh login.
+- A new CV is scored right away: uploading one starts `fit_scores.py` for that
+  user from the web server (when it has `ANTHROPIC_API_KEY`; `FIT_ON_UPLOAD=0`
+  turns it off). Scores are saved as they come, and `GET /api/fit` says
+  `scoring: true` meanwhile, so the page fills in and shows progress. One run
+  per user at a time (a lock in `data/fit/`), so this and the daily run can't
+  score the same user twice.
+- If the first request fails with a bad key or no connection, the run stops
+  there instead of failing every job one by one.
 - `scrape_and_sync.sh` runs it after each scrape when `FIT_USER_IDS` is set,
   with `ANTHROPIC_API_KEY`. `FIT_USER_IDS` goes in the repo's `.env` on the
   server; API keys go in the shared `~/keys.env`, which the systemd units load
   and `scrape_and_sync.sh` falls back to (the repo's `.env` still wins if set):
 
   ```
-  FIT_USER_IDS=7               # .env
+  FIT_USER_IDS=all             # .env (or a list: 2,7)
   ANTHROPIC_API_KEY=sk-ant-... # ~/keys.env
   ```
 
@@ -374,7 +384,7 @@ Caddy's on-demand TLS (see `SPEC.md` §6).
 
 A signed-in user can turn on a private RSS link of new jobs that fit their CV
 and add it to any feed reader. It lists jobs first seen in the last 30 days
-that scored 60 or more (`data/fit/<id>.json`, so only users in `FIT_USER_IDS`
+that scored 60 or more (`data/fit/<id>.json`, so only users scored per `FIT_USER_IDS`
 get items), leaving out jobs not open to Europe; at most 50, newest first.
 
 - The link is `https://hireme.sk/feed/<token>.xml` and needs no login: the

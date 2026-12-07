@@ -188,6 +188,36 @@ async function readCvMeta(userId: number): Promise<CvMeta | null> {
   return file.json();
 }
 
+// ── Fit scores on upload ─────────────────────────────────────────────────────
+
+// A new CV is scored right away (fit_scores.py, every listed job; it saves as
+// it goes, so scores show up while it runs) instead of waiting for the daily
+// update. fit_scores.py itself keeps one run per user at a time. It writes to
+// DATA_DIR/fit, which is FIT_DIR unless FIT_DIR is set elsewhere (tests).
+// Off without an Anthropic key, or with FIT_ON_UPLOAD=0.
+const FIT_ON_UPLOAD = Boolean(process.env.ANTHROPIC_API_KEY) && process.env.FIT_ON_UPLOAD !== "0";
+const fitRuns = new Set<number>();
+
+function startFit(userId: number): void {
+  if (!FIT_ON_UPLOAD || fitRuns.has(userId)) return;
+  fitRuns.add(userId);
+  try {
+    const proc = Bun.spawn(
+      [PYTHON, "fit_scores.py", "--users", String(userId), "--jobs", CSV_PATH, "--data", DATA_DIR],
+      { cwd: REPO_DIR, stdout: "ignore", stderr: "pipe" }
+    );
+    Promise.all([new Response(proc.stderr).text(), proc.exited])
+      .then(([stderr, code]) => {
+        // Jobs that failed stay unscored; the daily update retries them.
+        if (code !== 0) console.error(`Fit scores for user ${userId} had failures: ${stderr.trim().split("\n").at(-1)}`);
+      })
+      .finally(() => fitRuns.delete(userId));
+  } catch (exc) {
+    console.error(`Fit scores for user ${userId} could not start: ${exc}`);
+    fitRuns.delete(userId);
+  }
+}
+
 // ── CV advice ────────────────────────────────────────────────────────────────
 
 // cv_advice.py compares the CV with the jobs the user likes, tracks or fits
@@ -920,6 +950,7 @@ Bun.serve({
         };
         await writeFileAtomic(cvMetaPath(user.id), JSON.stringify(meta));
         if ((await readSettings(DATA_DIR, user.id))?.enabled) startPageContent(user.id);
+        startFit(user.id);
         return Response.json(meta);
       }
 
@@ -1223,7 +1254,9 @@ Bun.serve({
     }
 
     // ── Fit scores ─────────────────────────────────────────────────────────
-    // GET /api/fit → {model, scores: {jobId: {score, reason, scored_at}}}
+    // GET /api/fit → {model, scores: {jobId: {score, reason, scored_at}}, scoring}
+    // (scoring: a run started by a CV upload is still going; scores so far
+    // are included, and there may be none yet.)
     if (url.pathname === "/api/fit") {
       let user;
       try {
@@ -1233,9 +1266,13 @@ Bun.serve({
       }
       if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
       const file = Bun.file(path.join(FIT_DIR, `${user.id}.json`));
-      if (!(await file.exists())) return Response.json({ error: "No fit scores" }, { status: 404 });
+      const scoring = fitRuns.has(user.id);
+      if (!(await file.exists())) {
+        if (scoring) return Response.json({ model: null, scores: {}, scoring });
+        return Response.json({ error: "No fit scores" }, { status: 404 });
+      }
       const { model, scores } = await file.json();
-      return Response.json({ model, scores });
+      return Response.json({ model, scores, scoring });
     }
 
     // ── Portfolio page settings ────────────────────────────────────────────
