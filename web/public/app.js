@@ -111,7 +111,7 @@ function updateAuthUI() {
     pageSection.hidden = false;
     feedSection.hidden = false;
     digestSection.hidden = false;
-    addJobSection.hidden = false;
+    document.getElementById("addJobToggle").hidden = false;
     loadCvInfo();
     loadPageInfo();
     loadContactInfo();
@@ -127,7 +127,12 @@ function updateAuthUI() {
     feedSection.hidden = true;
     digestSection.hidden = true;
     addJobSection.hidden = true;
+    document.getElementById("addJobToggle").hidden = true;
+    setupState.cv = null;
+    setupState.digest = setupState.feed = false;
   }
+  showRoute();
+  renderSetup();
 }
 
 // ── CV ───────────────────────────────────────────────────────────────────────
@@ -146,6 +151,8 @@ async function loadCvInfo() {
     if (res.status === 404) {
       cvInfo.hidden = true;
       document.getElementById("cvAdvice").hidden = true;
+      setupState.cv = false;
+      renderSetup();
       return;
     }
     if (!res.ok) throw new Error("Failed to load CV info");
@@ -153,6 +160,8 @@ async function loadCvInfo() {
     cvFilename.textContent = meta.filename;
     cvDate.textContent = `uploaded ${new Date(meta.uploadedAt).toLocaleDateString()}`;
     cvInfo.hidden = false;
+    setupState.cv = true;
+    renderSetup();
     loadAdvice();
   } catch (err) {
     cvInfo.hidden = true;
@@ -191,6 +200,7 @@ async function uploadCv() {
     document.getElementById("cvUploadBtn").disabled = true;
     setTimeout(() => { cvStatus.hidden = true; }, 2500);
     await loadCvInfo();
+    loadFit();
     loadPageInfo();
   } catch (err) {
     cvStatus.textContent = err.message;
@@ -231,6 +241,8 @@ async function deleteCv() {
     if (!res.ok) throw new Error("Delete failed");
     document.getElementById("cvInfo").hidden = true;
     document.getElementById("cvAdvice").hidden = true;
+    setupState.cv = false;
+    renderSetup();
     loadPageInfo();
   } catch (err) {
     alert(err.message);
@@ -740,6 +752,8 @@ async function remakePage() {
 // A private RSS link of new jobs that fit the CV; the link itself is the secret.
 
 function showFeed(feed) {
+  setupState.feed = feed.enabled;
+  renderSetup();
   const feedInfo = document.getElementById("feedInfo");
   document.getElementById("feedEnabled").checked = feed.enabled;
   document.getElementById("feedLinkRow").hidden = !feed.enabled;
@@ -806,6 +820,8 @@ async function copyFeedUrl() {
 // address confirmed from an emailed link.
 
 function showDigest(digest) {
+  setupState.digest = digest.status !== "off";
+  renderSetup();
   const input = document.getElementById("digestEmail");
   const info = document.getElementById("digestInfo");
   if (!input.matches(":focus")) input.value = digest.email;
@@ -871,6 +887,65 @@ async function stopDigest() {
     showDigestError(err.message);
   }
 }
+
+// ── Profile page and the get-started checklist ──────────────────────────────
+// The profile (CV, alerts, public page, saved answers) is its own page at
+// #profile, shown instead of the jobs; "Back to jobs" is a link to #.
+
+let profileScrollTarget = null;
+
+function showRoute() {
+  const profile = location.hash === "#profile" && isLoggedIn();
+  const was = document.body.classList.contains("profile-view");
+  document.body.classList.toggle("profile-view", profile);
+  if (profile && profileScrollTarget) {
+    document.getElementById(profileScrollTarget)?.scrollIntoView({ block: "start" });
+    profileScrollTarget = null;
+  } else if (profile !== was) {
+    window.scrollTo(0, 0);
+  }
+}
+window.addEventListener("hashchange", showRoute);
+
+// Steps: a CV, an email or feed alert, and one liked or tracked job.
+const SETUP_HIDDEN_KEY = "hireme.setupHidden";
+const setupState = { cv: null, digest: false, feed: false };
+
+function renderSetup() {
+  const el = document.getElementById("setupChecklist");
+  if (!el) return;
+  const done = {
+    cv: setupState.cv === true,
+    alerts: setupState.digest || setupState.feed,
+    shortlist: likedJobs.size > 0 || applications.size > 0,
+  };
+  const count = Object.values(done).filter(Boolean).length;
+  let hidden = false;
+  try { hidden = localStorage.getItem(SETUP_HIDDEN_KEY) === "1"; } catch {}
+  // Not until the CV check is back, so it doesn't flash for set-up users.
+  el.hidden = !isLoggedIn() || hidden || setupState.cv === null || count === 3;
+  for (const li of el.querySelectorAll("[data-step]")) li.classList.toggle("done", done[li.dataset.step]);
+  const cvNote = el.querySelector('[data-step="cv"] .setup-note');
+  cvNote.textContent = fitScoring ? "scoring jobs now, they'll sort by fit as scores come in"
+    : done.cv ? "done: jobs show a fit score" : "so every job gets a fit score";
+  document.getElementById("setupCount").textContent = `${count} of 3 done`;
+}
+
+document.getElementById("setupChecklist").addEventListener("click", (e) => {
+  const link = e.target.closest("a[data-target]");
+  if (link) profileScrollTarget = link.dataset.target;
+});
+document.getElementById("setupHide").addEventListener("click", () => {
+  try { localStorage.setItem(SETUP_HIDDEN_KEY, "1"); } catch {}
+  renderSetup();
+});
+
+document.getElementById("addJobToggle").addEventListener("click", (e) => {
+  const section = document.getElementById("addJobSection");
+  section.hidden = !section.hidden;
+  e.currentTarget.setAttribute("aria-expanded", String(!section.hidden));
+  if (!section.hidden) document.getElementById("addJobLink").focus();
+});
 
 // Auth event listeners
 handleAuthCallback();
@@ -1137,13 +1212,32 @@ async function loadFit() {
     const jwt = await getJwt();
     const res = await fetch("/api/fit", { headers: { Authorization: `Bearer ${jwt}` } });
     if (!res.ok) return;
-    const { scores } = await res.json();
+    const { scores, scoring } = await res.json();
+    showFitScoring(Boolean(scoring), Object.keys(scores || {}).length);
     fitScores.clear();
     for (const [id, entry] of Object.entries(scores || {})) fitScores.set(id, entry);
     fitSortOption.hidden = fitScores.size === 0;
     if (fitScores.size && !sortChosen) sortEl.value = "fit_desc";
     render();
   } catch {}
+}
+
+// While a run started by a CV upload is scoring, say so (in the profile and
+// the checklist) and fetch the scores again every 15 seconds: they're saved
+// as they come, so the list fills in before it finishes.
+let fitScoring = false;
+let fitPollTimer = 0;
+
+function showFitScoring(scoring, count) {
+  fitScoring = scoring;
+  const status = document.getElementById("cvFitStatus");
+  status.hidden = !scoring;
+  status.textContent = scoring
+    ? `Scoring every job against your CV: ${count ? `${count} done so far` : "starting"}. This takes a few minutes; you can keep browsing.`
+    : "";
+  clearTimeout(fitPollTimer);
+  if (scoring) fitPollTimer = setTimeout(loadFit, 15000);
+  renderSetup();
 }
 
 // ── Rich-text notes and letters ──────────────────────────────────────────────
@@ -1726,6 +1820,7 @@ function isTypingTarget(el) {
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
   if (isTypingTarget(e.target) || layoutEl.value === "table") return;
+  if (document.body.classList.contains("profile-view")) return;
   const cards = [...jobsEl.querySelectorAll("article.job")];
   const index = cards.findIndex((c) => c.dataset.id === selectedJobId);
   const id = index >= 0 ? selectedJobId : null;
@@ -3339,6 +3434,7 @@ for (const btn of trackedLayoutEl.querySelectorAll("button")) {
 
 function render() {
   writeFiltersToUrl();
+  renderSetup();
   const term = searchEl.value.trim().toLowerCase();
   const table = layoutEl.value === "table";
   const unfiltered = jobs.filter(

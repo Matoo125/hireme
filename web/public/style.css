@@ -486,7 +486,7 @@ main {
 .user-info {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.9rem;
   font-size: var(--text-sm);
   color: var(--fg);
 }
@@ -517,12 +517,19 @@ main {
 
 .cv-upload {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
 
 .cv-upload input[type="file"] {
   font-size: var(--text-sm);
+  max-width: 100%;
+}
+
+.cv-file-label {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cv-status {
@@ -1386,3 +1393,210 @@ article.job.is-selected {
 .kit-check { display: inline-flex; gap: var(--space-2); align-items: baseline; cursor: pointer; }
 .kit-saved { margin-top: var(--space-3); }
 .copy-btn { padding: 0 var(--space-1); }
+
+/* ── Profile page (#profile) ─────────────────────────────────────────────── */
+
+/* The profile replaces the job list; the jobs' own parts step aside. */
+body:not(.profile-view) #profile {
+  display: none;
+}
+
+body.profile-view .subtitle,
+body.profile-view #setupChecklist,
+body.profile-view .controls,
+body.profile-view #detailToggles,
+body.profile-view #sourceFilters,
+body.profile-view #activeTags,
+body.profile-view #addJobSection,
+body.profile-view .count-row,
+body.profile-view #loginNudge,
+body.profile-view #jobs,
+body.profile-view #sheet,
+body.profile-view #empty,
+body.profile-view #profileLink {
+  display: none !important;
+}
+
+.profile-back {
+  display: inline-block;
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+
+.profile-title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-lg);
+}
+
+.profile-user {
+  color: var(--muted);
+  font-weight: normal;
+  font-size: var(--text-md);
+}
+
+.profile-user:not(:empty)::before {
+  content: "· ";
+}
+
+.profile-group {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  scroll-margin-top: var(--space-4);
+}
+
+.profile-group h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+}
+
+.profile-help {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* Sections inside a group lose their own card; the group is the card. */
+.profile-group .cv-section {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.profile-group .cv-section + .cv-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* ── Get started checklist ───────────────────────────────────────────────── */
+
+.setup {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.setup-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.setup-title {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.setup-count {
+  margin-left: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+
+.setup-steps {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.setup-steps li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  padding: 0.2rem 0;
+}
+
+.setup-steps li::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 0.9em;
+  height: 0.9em;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
+}
+
+.setup-steps li.done::before {
+  content: "✓";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7em;
+  border-color: var(--success-solid);
+  background: var(--success-solid);
+  color: #fff;
+}
+
+.setup-steps li.done > a,
+.setup-steps li.done > .setup-label {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.setup-steps a {
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+.setup-label {
+  font-weight: var(--weight-medium);
+}
+
+.setup-note {
+  color: var(--muted);
+}
+
+/* The add-a-job form, opened from "+ Add a job" above the list. */
+#addJobSection {
+  margin: var(--space-3) 0 0;
+}
+
+/* A checkbox with its label, one per line. */
+.cv-page-toggle {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0 0 var(--space-2);
+}
+
+/* Nothing in a profile card may push the page wider than the screen. */
+.profile-group,
+.profile-group .cv-section,
+.profile-group .add-job-form > *,
+.profile-group .answer-head > * {
+  min-width: 0;
+}
+
+.profile-group input[type="checkbox"] {
+  flex: none;
+}
+
+.profile-group input:not([type="checkbox"]),
+.profile-group textarea {
+  max-width: 100%;
+}
+
+.profile-link {
+  color: var(--accent);
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .profile-link {
+    font-size: var(--text-sm);
+  }
+}
