@@ -144,11 +144,10 @@ main {
 }
 
 .job-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: 0.75rem;
-  flex-wrap: wrap;
 }
 
 .job-top-right {
@@ -303,6 +302,21 @@ main {
   white-space: nowrap;
 }
 
+/* On a phone the title gets the full width; date and actions share a row under it. */
+@media (max-width: 560px) {
+  .job-top {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+  }
+
+  .job-top-right {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
 .job-salary {
   display: inline-block;
   margin-top: 0.6rem;
@@ -349,11 +363,86 @@ main {
   font-size: var(--text-xs);
   color: var(--muted);
   align-self: center;
+  min-width: 6.5rem;
+}
+
+/* Level with the first line of chips (same line height and padding). */
+#detailToggles .detail-toggles-label,
+#sourceFilters .detail-toggles-label {
+  align-self: flex-start;
+  line-height: 1.6;
+  padding-block: calc(0.25rem + 1px);
 }
 
 .chip.detail-toggle {
   background: transparent;
   border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.chip.detail-toggle::before {
+  content: "";
+  width: 0.7em;
+  height: 0.7em;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+
+.chip.detail-toggle.active {
+  background: transparent;
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.chip.detail-toggle.active::before {
+  content: "✓";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.65em;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+#sourceFilters {
+  margin-top: 0.5rem;
+}
+
+/* A labelled row: the label in its own column, the chips wrapping beside it. */
+#detailToggles,
+#sourceFilters {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  #detailToggles,
+  #sourceFilters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.3rem;
+  }
+
+  /* One sideways-scrolling line of chips instead of a stack of them. */
+  .chip-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: -1.25rem;
+    padding-inline: 1.25rem;
+  }
+
+  .chip-group .chip {
+    flex: none;
+  }
 }
 
 /* ── Auth controls ──────────────────────────────────────────────────────── */
@@ -736,7 +825,13 @@ main {
 
 .count-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.4rem;
+}
+
+.count {
+  white-space: nowrap;
 }
 
 .count-row {
@@ -1005,9 +1100,12 @@ main {
     flex-basis: 100%;
   }
 
+  /* Each select as wide as its current choice, so none gets cut off. */
   .controls select {
-    flex: 1;
+    flex: 1 1 auto;
+    width: auto;
     min-width: 0;
+    field-sizing: content;
   }
 
   /* On a phone the pinned columns would leave no room to scroll the rest. */
@@ -1023,6 +1121,28 @@ main {
   margin-right: 1rem;
   color: var(--accent);
   font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  /* The link takes its own line under the name rather than squeezing it. */
+  .header-top {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .header-link {
+    order: 3;
+    flex-basis: 100%;
+    margin: 0 0 0.5rem;
+    font-size: var(--text-sm);
+  }
+
+  #detailToggles .detail-toggles-label,
+  #sourceFilters .detail-toggles-label {
+    min-width: 0;
+    padding-block: 0;
+  }
 }
 
 /* ── Application drafts ──────────────────────────────────────────────────── */

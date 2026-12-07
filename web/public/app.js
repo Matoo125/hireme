@@ -920,6 +920,9 @@ document.getElementById("feedRotate").addEventListener("click", () => {
 
 const jobsEl = document.getElementById("jobs");
 const searchEl = document.getElementById("search");
+// Ready to type on a desktop; on a touch screen focusing it would pop up the
+// keyboard over the page before anyone asked to search.
+if (matchMedia("(hover: hover) and (pointer: fine)").matches) searchEl.focus();
 const sortEl = document.getElementById("sort");
 const viewEl = document.getElementById("view");
 const countEl = document.getElementById("count");
@@ -1567,6 +1570,7 @@ function saveDetailSettings() {
 function renderDetailToggles() {
   for (const btn of detailToggleEls) {
     btn.classList.toggle("active", detailSettings[btn.dataset.detail]);
+    btn.setAttribute("aria-pressed", String(!!detailSettings[btn.dataset.detail]));
   }
 }
 
@@ -2057,12 +2061,18 @@ function renderSourceFilters() {
     }
   }
   sourceFiltersEl.innerHTML = "";
+  const label = document.createElement("span");
+  label.className = "detail-toggles-label";
+  label.textContent = "Job boards:";
+  const group = document.createElement("span");
+  group.className = "chip-group";
+  sourceFiltersEl.append(label, group);
   for (const [source, count] of [...counts.entries()].sort()) {
     const btn = document.createElement("button");
     btn.className = "chip source-chip" + (activeSources.has(source) ? " active" : "");
     btn.textContent = `${source} (${count})`;
     btn.addEventListener("click", () => toggleSource(source));
-    sourceFiltersEl.appendChild(btn);
+    group.appendChild(btn);
   }
 }
 
@@ -2335,7 +2345,7 @@ function renderViewOptions() {
   option("hidden").textContent = `Not relevant (${hiddenCount})`;
   option("tracked").textContent = `Tracked (${trackedCount})`;
   // Offered from the second day you visit: before that nothing can be new.
-  option("new").textContent = `New since your last visit (${newCount})`;
+  option("new").textContent = `New since last visit (${newCount})`;
   option("new").hidden = !visits.previous;
 }
 

@@ -25,7 +25,7 @@
         </span>
       </div>
     </div>
-    <p class="subtitle">We highlight impactful opportunities that are relevant for seekers from Slovakia, or anywhere in the world. Switch to the <a href="?layout=table">table view</a> to see everything as a sheet, or download it as CSV. Jobs are sourced from following job boards <a href="">80 000 hours</a>, <a href="">Probably Good</a>, <a href="">CEA Opportunities board</a>, and <a href="">Effective Animal Advocacy</a>. We plan to expand it with support of local opportunities in Slovakia, as well as additional international sources. </p>
+    <p class="subtitle">We highlight impactful opportunities for job seekers in Slovakia or anywhere in the world. Switch to the <a href="?layout=table">table view</a> to see everything as a sheet, or download it as CSV. Jobs come from these job boards: <a href="https://jobs.80000hours.org" target="_blank" rel="noopener">80,000 Hours</a>, <a href="https://jobs.probablygood.org" target="_blank" rel="noopener">Probably Good</a>, <a href="https://www.effectivealtruism.org/opportunities" target="_blank" rel="noopener">EA Opportunities Board</a> and <a href="https://animaladvocacycareers.org/job-board/" target="_blank" rel="noopener">Animal Advocacy Careers</a>. We plan to add local opportunities in Slovakia and more international sources.</p>
 
     <div id="cvSection" class="cv-section" hidden>
       <div id="cvInfo" class="cv-info" hidden>
@@ -130,7 +130,7 @@
     </div>
 
     <div class="controls">
-      <input id="search" type="search" placeholder="Search title, org, tags…" autofocus />
+      <input id="search" type="search" placeholder="Search title, org, tags…" aria-label="Search jobs" />
       <select id="sort">
         <option value="fit_desc" hidden>Best fit for you</option>
         <option value="posted_desc" selected>Newest first</option>
@@ -140,7 +140,7 @@
       </select>
       <select id="view">
         <option value="all">All jobs</option>
-        <option value="new" hidden>New since your last visit</option>
+        <option value="new" hidden>New since last visit</option>
         <option value="liked">Liked</option>
         <option value="hidden">Not relevant</option>
         <option value="tracked">Tracked</option>
@@ -152,11 +152,13 @@
     </div>
 
     <div id="detailToggles" class="chip-row">
-      <span class="detail-toggles-label">Show:</span>
-      <button type="button" class="chip detail-toggle" data-detail="sources">Job board tags</button>
-      <button type="button" class="chip detail-toggle" data-detail="salary">Salary</button>
-      <button type="button" class="chip detail-toggle" data-detail="description">Description</button>
-      <button type="button" class="chip detail-toggle" data-detail="tags">Tags</button>
+      <span class="detail-toggles-label">On cards, show:</span>
+      <span class="chip-group">
+        <button type="button" class="chip detail-toggle" data-detail="sources">Job board tags</button>
+        <button type="button" class="chip detail-toggle" data-detail="salary">Salary</button>
+        <button type="button" class="chip detail-toggle" data-detail="description">Description</button>
+        <button type="button" class="chip detail-toggle" data-detail="tags">Tags</button>
+      </span>
     </div>
 
     <div id="sourceFilters" class="chip-row"></div>
