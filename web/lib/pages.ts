@@ -122,6 +122,10 @@ export async function slugOwner(dir: string, slug: string): Promise<number | nul
  * only <slug>.<pagesDomain> for a slug some user holds, even with their page
  * off, so strangers can't make it request certificates for made-up names. */
 export async function tlsAllowed(dir: string, domain: string | null, pagesDomain: string): Promise<boolean> {
+  // www.<pagesDomain> is the site's own redirect (Caddy's www.hireme.sk block). The
+  // *.<pagesDomain> wildcard covers it, so Caddy gets its certificate through this ask
+  // too; refusing it left https://www.hireme.sk without a certificate from 2026-11-18.
+  if (domain?.toLowerCase() === `www.${pagesDomain}`) return true;
   const slug = slugFromHost(domain, pagesDomain);
   if (!slug || slugProblem(slug)) return false;
   return (await slugOwner(dir, slug)) !== null;

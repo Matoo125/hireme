@@ -241,6 +241,7 @@ describe("storage lookups", () => {
     expect(await tlsAllowed(dir, "off-page.hireme.sk", DOMAIN)).toBe(true);
     expect(await tlsAllowed(dir, "free.hireme.sk", DOMAIN)).toBe(false);
     expect(await tlsAllowed(dir, "hireme.sk", DOMAIN)).toBe(false);
+    expect(await tlsAllowed(dir, "www.hireme.sk", DOMAIN)).toBe(true);
     expect(await tlsAllowed(dir, "a.jane.hireme.sk", DOMAIN)).toBe(false);
     expect(await tlsAllowed(dir, "jane.example.org", DOMAIN)).toBe(false);
     expect(await tlsAllowed(dir, null, DOMAIN)).toBe(false);
