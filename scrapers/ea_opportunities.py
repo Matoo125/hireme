@@ -4,7 +4,9 @@ The page loads the whole opportunities dataset (all ~1000 postings, every
 location) as JSON from `/api/opportunities` and filters it client-side, so we
 fetch that once and filter in Python. (Until 2026-10 the data was embedded in
 the page as `__NEXT_DATA__` JSON, then until 2026-11 in its React Server
-Components flight payload.) The board also lists non-job opportunities
+Components flight payload.) Since 2026-12-18 each listing says where it can be
+done remotely in `remote` (a list of regions, e.g. ["Worldwide"] or ["USA"];
+null for in-person jobs) instead of the old `locationFilter` list. The board also lists non-job opportunities
 (fellowships, internships, volunteering, funding, events, courses...); we keep
 only job-shaped listings.
 """
@@ -63,11 +65,17 @@ def _opp_to_job(opp):
     }
 
 
-def fetch_jobs(location="Remote"):
+def _is_remote(opp):
+    return bool(opp.get("remote"))
+
+
+def fetch_jobs():
     opportunities = _fetch_opportunities()
+    if opportunities and not any("remote" in opp for opp in opportunities):
+        raise RuntimeError("opportunities API has no `remote` field - format changed?")
     jobs = []
     for opp in opportunities:
-        if location not in (opp.get("locationFilter") or []):
+        if not _is_remote(opp):
             continue
         if not JOB_TYPES & set(opp.get("opportunityTypes") or []):
             continue
