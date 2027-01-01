@@ -108,6 +108,22 @@ class MakeUserPage(unittest.TestCase):
         (self.data / "cv" / "7.pdf").unlink()
         self.assertFalse(self.run_user(FakeClient()))
 
+    def run_while_cv_changes(self, change):
+        client = FakeClient()
+        def parse(**kwargs):
+            change(self.data / "cv" / "7.pdf")
+            return client.parse(**kwargs)
+        client.messages.parse = parse
+        return self.run_user(client)
+
+    def test_cv_deleted_during_the_run_writes_nothing(self):
+        self.assertFalse(self.run_while_cv_changes(lambda cv: cv.unlink()))
+        self.assertFalse((self.data / "page-content" / "7.json").exists())
+
+    def test_cv_replaced_during_the_run_writes_nothing(self):
+        self.assertFalse(self.run_while_cv_changes(lambda cv: cv.write_bytes(b"%PDF-1.4 new cv")))
+        self.assertFalse((self.data / "page-content" / "7.json").exists())
+
     def test_dry_run_calls_nothing_and_writes_nothing(self):
         client = FakeClient()
         self.assertTrue(self.run_user(client, dry_run=True))
@@ -118,6 +134,43 @@ class MakeUserPage(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_user(FakeClient(refuse=True))
         self.assertFalse((self.data / "page-content" / "7.json").exists())
+
+
+class StripContacts(unittest.TestCase):
+    def test_removes_emails_and_phones(self):
+        for text, clean in [
+            ("Write to jane.doe+cv@mail.example.sk today", "Write to today"),
+            ("Engineer. Email: jane@example.com", "Engineer."),
+            ("Engineer, tel. +421 900 123 456", "Engineer"),
+            ("Call 0900/123 456.", "Call."),
+            ("+421900123456", ""),
+            ("00421 900 123 456", ""),
+            ("Prague, 777 123 456", "Prague"),
+            ("Reach me (555) 123-4567", "Reach me"),
+        ]:
+            self.assertEqual(pages_cv.strip_text(text), clean, text)
+
+    def test_keeps_dates_and_amounts(self):
+        for text in ["2019 - 2024", "01/2019 - 12/2024", "01.05.2019 - 30.06.2020", "2019-05-01 - 2020-06-01",
+                     "Served 1,000,000 users", "Budget of 250 000 000 EUR", "Cut 0.123456789 s", "ISO 27001, C++ 20"]:
+            self.assertEqual(pages_cv.strip_text(text), text)
+
+    def test_drops_contact_links_and_emptied_items(self):
+        content = {**CONTENT, "skills": ["SQL", "jane@example.com"], "links": [
+            {"label": "GitHub", "url": "https://github.com/example"},
+            {"label": "Mail", "url": "mailto:jane@example.com"},
+            {"label": "WhatsApp", "url": "https://wa.me/421900123456"},
+        ]}
+        clean = pages_cv.strip_contacts(content)
+        self.assertEqual(clean["skills"], ["SQL"])
+        self.assertEqual(clean["links"], content["links"][:1])
+        self.assertEqual(clean["experience"], CONTENT["experience"])
+
+    def test_make_content_strips(self):
+        client = FakeClient()
+        client.messages.parse = lambda **kw: SimpleNamespace(
+            stop_reason="end_turn", parsed_output=kw["output_format"](name="Jane", summary="Mail jane@example.com"))
+        self.assertEqual(pages_cv.make_content(client, b"cv")["summary"], "Mail")
 
 
 if __name__ == "__main__":

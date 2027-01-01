@@ -5,11 +5,13 @@ Make a user's public portfolio page content from their CV, with Claude.
 For each user who has turned their page on (data/pages/<id>.json, enabled) and
 uploaded a CV (data/cv/<id>.pdf), the CV is read into data/page-content/<id>.json:
 the name, a headline, a short summary, skills, experience, education, projects
-and links the CV itself states. The web app serves that as <slug>.hireme.sk.
+and links the CV itself states. That is a draft: the web app shows it to the user,
+and serves it as <slug>.hireme.sk once they publish it.
 Content is remade only when the CV changes.
 
 Contact details (email, phone, address, date of birth) are left out on purpose:
-the schema has no field for them, and the prompt tells the model not to.
+the schema has no field for them, the prompt tells the model not to, and
+strip_contacts() removes emails and phone numbers that get through anyway.
 
     python3 pages_cv.py --user 42               # make content for user 42 if needed
     python3 pages_cv.py --user 42 --dry-run     # say what would happen, call nothing
@@ -21,13 +23,14 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 MODEL = "claude-haiku-5-5"
 # Bumped when the schema or prompt changes, to remake every page's content.
-CONTENT_VERSION = 1
+CONTENT_VERSION = 2
 
 SYSTEM = """You write a public portfolio page for a job seeker, from their CV.
 Use only what the CV states. Do not invent, infer or embellish: if something is
@@ -96,11 +99,56 @@ def write_json(path, data):
     tmp.replace(path)
 
 
+CONTACT_LABEL = r"(?:\b(?:e-?mail|phone|telephone|tel|telef[oó]n|mobile?|cell)\b\.?\s*:?\s*)?"
+EMAIL = re.compile(CONTACT_LABEL + r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
+PHONE = re.compile(
+    CONTACT_LABEL + r"(?<![\w.,/-])(?P<number>"
+    r"(?:\+|\(?0)\d?(?:[ ./()\-\u00a0\u2011\u2013]{0,3}\d){7,14}"  # +421 900 123 456, 0900/123 456
+    r"|\(?[2-9]\d{2}\)?[ .\-\u00a0]{1,2}\d{3}[ .\-\u00a0]\d{3,4}"   # 777 123 456, (555) 123-4567
+    r")(?!\w)", re.IGNORECASE)
+DATE = re.compile(r"(?:\d{1,2}[./-] ?){0,2}(?:19|20)\d{2}(?:-\d{2}){0,2}(?!\d)")
+CONTACT_URL = re.compile(r"^(?:mailto|tel|sms):|//(?:www\.)?(?:wa\.me|(?:api\.)?whatsapp\.com)/|@[\w-]+\.\w", re.IGNORECASE)
+
+
+def strip_text(text):
+    def phone(match):
+        number = match["number"]
+        # Date ranges (01/2019 - 12/2024) and round amounts (250 000 000)
+        # and decimals aren't phones.
+        if number.endswith("000") or re.fullmatch(r"0\.\d+", number) or (
+            not number.startswith("+") and len(re.findall(r"\d", DATE.sub("", number))) < 7
+        ):
+            return match[0]
+        return ""
+
+    clean = PHONE.sub(phone, EMAIL.sub("", text))
+    if clean == text:
+        return text
+    clean = re.sub(r"\(\s*\)", "", clean)
+    clean = re.sub(r"\s+([,.;])", r"\1", re.sub(r"[ \t]{2,}", " ", clean))
+    return clean.strip(" ,;|·")
+
+
+def strip_contacts(value, key=""):
+    """`value` without emails and phone numbers in any text, and without links to them.
+    List items left with nothing to show are dropped."""
+    if isinstance(value, dict):
+        return {k: strip_contacts(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        items = [strip_contacts(v, key) for v in value]
+        if key == "links":
+            return [link for link in items if link["label"] and link["url"]]
+        return [item for item in items if item != ""]
+    if key == "url":
+        return "" if CONTACT_URL.search(value) else value
+    return strip_text(value)
+
+
 def make_content(client, cv_pdf):
     """The page's content as a dict matching web/lib/pages.ts PageContent.content."""
     response = client.messages.parse(
         model=MODEL,
-        max_tokens=4000,
+        max_tokens=16000,
         system=SYSTEM,
         output_config={"effort": "low"},
         messages=[{"role": "user", "content": [
@@ -116,12 +164,13 @@ def make_content(client, cv_pdf):
     )
     if response.stop_reason != "end_turn" or response.parsed_output is None:
         raise ValueError(f"no content ({response.stop_reason})")
-    return response.parsed_output.model_dump()
+    return strip_contacts(response.parsed_output.model_dump())
 
 
 def make_user_page(user_id, data_dir, dry_run=False, client=None):
     """Write data/page-content/<id>.json if the user's page is on and its content
-    is out of date. Returns True if content was written (or would be, on a dry run)."""
+    is out of date. Returns True if content was written (or would be, on a dry run).
+    A CV deleted or replaced while Claude reads it gets no content from this run."""
     settings = read_json(data_dir / "pages" / f"{user_id}.json", {})
     if not settings.get("enabled"):
         print(f"User {user_id}: page not turned on, skipped")
@@ -145,6 +194,13 @@ def make_user_page(user_id, data_dir, dry_run=False, client=None):
         import anthropic
         client = anthropic.Anthropic()
     content = make_content(client, cv_pdf)
+    try:
+        current = hashlib.sha256(cv_path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        current = None
+    if current != cv_hash:
+        print(f"User {user_id}: CV deleted or replaced during the run, content dropped")
+        return False
     write_json(content_path, {
         "cv": cv_hash,
         "model": MODEL,

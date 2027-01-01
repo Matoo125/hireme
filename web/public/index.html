@@ -42,7 +42,7 @@
     <div id="pageSection" class="cv-section" hidden>
       <label class="cv-page-toggle">
         <input id="pageEnabled" type="checkbox" />
-        Publish a page built from my CV
+        Make a public page from my CV (you check it before it's published)
       </label>
       <form id="pageForm" class="add-job-form">
         <input id="pageSlug" type="text" placeholder="your-name" maxlength="40" autocomplete="off" />
@@ -50,6 +50,10 @@
         <button type="submit" class="auth-btn auth-btn--small">Save address</button>
       </form>
       <p id="pageInfo" class="cv-status" hidden></p>
+      <div id="pagePreview" hidden>
+        <iframe id="pagePreviewFrame" class="page-preview" title="Preview of your page" sandbox></iframe>
+        <button id="pagePublish" type="button" class="auth-btn auth-btn--small">Publish this page</button>
+      </div>
     </div>
 
     <div id="addJobSection" class="cv-section" hidden>

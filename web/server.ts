@@ -8,7 +8,7 @@ import { fetchPage, FetchError } from "./lib/fetch-page";
 import { parseRows } from "./lib/csv";
 import { handleV1 } from "./lib/api-v1";
 import {
-  cvHash, findPage, readContent, readSettings, removeContent, renderNotFound, renderPage,
+  cvHash, findPage, publishContent, readContent, readPublished, readSettings, removeContent, renderNotFound, renderPage,
   slugFromHost, slugOwner, slugProblem, writeSettings, type PageSettings,
 } from "./lib/pages";
 
@@ -202,17 +202,24 @@ function startPageContent(userId: number): void {
 async function pageStatus(userId: number, settings: PageSettings | null) {
   const pdf = Bun.file(cvPdfPath(userId));
   const content = await readContent(DATA_DIR, userId);
-  let status: "off" | "no-cv" | "generating" | "ready" | "pending";
+  const published = await readPublished(DATA_DIR, userId);
+  let status: "off" | "no-cv" | "generating" | "review" | "ready" | "failed";
   if (!settings?.enabled) status = "off";
   else if (!(await pdf.exists())) status = "no-cv";
   else if (pageJobs.has(userId)) status = "generating";
-  else if (content && content.cv === cvHash(new Uint8Array(await pdf.arrayBuffer()))) status = "ready";
-  else status = "pending";
+  else if (content && content.cv === cvHash(new Uint8Array(await pdf.arrayBuffer()))) {
+    status = content.generatedAt === published?.generatedAt && content.cv === published.cv ? "ready" : "review";
+  }
+  // No run is going and the content isn't from this CV: the last run failed
+  // (or a restart cut it off). PUT {enabled: true} tries again.
+  else status = "failed";
   return {
     enabled: settings?.enabled ?? false,
     slug: settings?.slug ?? "",
     url: settings?.enabled ? `https://${settings.slug}.${PAGES_DOMAIN}/` : null,
     status,
+    // Whether an (older) published version is up while this one isn't "ready".
+    live: status !== "off" && status !== "no-cv" && published !== null,
     generatedAt: content?.generatedAt ?? null,
   };
 }
@@ -781,12 +788,38 @@ Bun.serve({
     }
 
     // ── Portfolio page settings ────────────────────────────────────────────
-    if (url.pathname === "/api/page") {
+    if (["/api/page", "/api/page/preview", "/api/page/publish"].includes(url.pathname)) {
       let user: { id: number; username: string | null };
       try {
         user = await verifyToken(req.headers.get("authorization"));
       } catch {
         return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+
+      // The draft as its user would publish it: {generatedAt, html}.
+      if (url.pathname === "/api/page/preview") {
+        if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
+        const settings = await readSettings(DATA_DIR, user.id);
+        const content = await readContent(DATA_DIR, user.id);
+        if (!content) return Response.json({ error: "No page to preview yet" }, { status: 404 });
+        return Response.json(
+          { generatedAt: content.generatedAt, html: renderPage(content, settings?.slug ?? "") },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      // POST {generatedAt}: publish the draft, if it's still the one previewed.
+      if (url.pathname === "/api/page/publish") {
+        if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+        const body = await req.json().catch(() => null);
+        const settings = await readSettings(DATA_DIR, user.id);
+        const content = await readContent(DATA_DIR, user.id);
+        const { status } = await pageStatus(user.id, settings);
+        if (!content || (status !== "review" && status !== "ready") || body?.generatedAt !== content.generatedAt) {
+          return Response.json({ error: "Your page has changed. Check the preview again." }, { status: 409 });
+        }
+        await publishContent(DATA_DIR, user.id, content);
+        return Response.json(await pageStatus(user.id, settings));
       }
 
       if (req.method === "GET") {
@@ -800,11 +833,14 @@ Bun.serve({
           return Response.json({ error: "enabled must be true or false" }, { status: 400 });
         }
         const current = await readSettings(DATA_DIR, user.id);
-        const slug = typeof body.slug === "string" ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
+        // Turning a page off must always work, so it ignores any address sent along.
+        const turningOff = current?.enabled === true && !body.enabled;
+        const slug = typeof body.slug === "string" && !turningOff
+          ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
         if (!slug && body.enabled) {
           return Response.json({ error: "Choose an address for your page" }, { status: 400 });
         }
-        if (slug) {
+        if (slug && !turningOff) {
           const problem = slugProblem(slug);
           if (problem) return Response.json({ error: problem }, { status: 400 });
           const owner = await slugOwner(DATA_DIR, slug);

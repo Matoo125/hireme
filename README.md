@@ -328,10 +328,13 @@ it off takes it down (the address stays theirs).
 
 - `pages_cv.py --user <id>` reads the uploaded CV with Claude and writes
   `data/page-content/<id>.json`: name, headline, summary, skills, experience,
-  education, projects and the links the CV gives. It never includes contact
-  details, and it runs only when the CV has changed. The server runs it
+  education, projects and the links the CV gives. Contact details are left out
+  (emails and phone numbers are also stripped in code), and it runs only when the CV has changed. The server runs it
   after an upload, and after the page is turned on.
-- Deleting the CV deletes the page's content.
+- That content is a draft. The user sees a preview in the web app, and it goes
+  public only when they publish it; a later CV's draft waits the same way while
+  the published version stays up.
+- Deleting the CV deletes the draft and the published page.
 - The server answers `<slug>.hireme.sk` with the page, and everything else
   on that host with 404.
 

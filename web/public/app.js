@@ -203,10 +203,9 @@ async function deleteCv() {
 // ── Portfolio page ───────────────────────────────────────────────────────────
 
 const PAGE_STATUS_TEXT = {
-  off: "Your page is off. Turn it on to publish one built from your CV.",
+  off: "Your page is off. Turn it on to make one from your CV.",
   "no-cv": "Upload a CV first. Your page is made from it.",
   generating: "Making your page from your CV…",
-  pending: "Your page is being updated…",
 };
 
 let pagePolls = 0;
@@ -220,7 +219,13 @@ function showPage(page) {
   if (!pageSlug.matches(":focus")) pageSlug.value = page.slug;
   pageInfo.className = "cv-status";
   pageInfo.hidden = false;
-  if (page.status === "ready") {
+  document.getElementById("pagePreview").hidden = true;
+  if (page.status === "review") {
+    pageInfo.textContent = page.live
+      ? "Your updated page is ready to check. The version you last published stays up until you publish this one."
+      : "Your page is ready to check. Nobody else can see it until you publish it.";
+    loadPagePreview();
+  } else if (page.status === "ready") {
     pageInfo.innerHTML = "";
     const link = document.createElement("a");
     link.href = page.url;
@@ -228,13 +233,29 @@ function showPage(page) {
     link.rel = "noopener";
     link.textContent = page.url;
     pageInfo.append("Your page is live at ", link);
+  } else if (page.status === "failed") {
+    pageInfo.className = "cv-status cv-status--error";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "auth-btn auth-btn--small";
+    retry.textContent = "Retry";
+    retry.addEventListener("click", () => {
+      retry.disabled = true;
+      putPage({ enabled: true });
+    });
+    pageInfo.replaceChildren(
+      page.live
+        ? "Couldn't update your page. The version you last published is still up. "
+        : "Couldn't make your page from your CV. ",
+      retry,
+    );
   } else {
     pageInfo.textContent = PAGE_STATUS_TEXT[page.status] ?? "";
   }
 
-  // The page is made in the background: check back until it's ready (about a minute at most).
-  if (page.status === "generating" || page.status === "pending") {
-    if (pagePolls++ < 20) setTimeout(loadPageInfo, 3000);
+  // The page is made in the background: check back until it's done (5 minutes at most).
+  if (page.status === "generating") {
+    if (pagePolls++ < 100) setTimeout(loadPageInfo, 3000);
   } else {
     pagePolls = 0;
   }
@@ -260,10 +281,53 @@ async function loadPageInfo() {
   }
 }
 
-async function savePage(e) {
-  e?.preventDefault();
-  const pageEnabled = document.getElementById("pageEnabled");
-  const pageSlug = document.getElementById("pageSlug");
+// Which draft the preview shows; publishing names it, so a newer one can't go out unseen.
+let previewedAt = null;
+
+async function loadPagePreview() {
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/preview", { headers: { Authorization: `Bearer ${jwt}` } });
+    if (!res.ok) throw new Error("Failed to load the preview");
+    const { generatedAt, html } = await res.json();
+    previewedAt = generatedAt;
+    document.getElementById("pagePreviewFrame").srcdoc = html;
+    document.getElementById("pagePreview").hidden = false;
+  } catch (err) {
+    showPageError(err.message);
+  }
+}
+
+async function publishPage() {
+  const button = document.getElementById("pagePublish");
+  button.disabled = true;
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/publish", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ generatedAt: previewedAt }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Publishing failed");
+    showPage(data);
+  } catch (err) {
+    await loadPageInfo();
+    showPageError(err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function savePage(e) {
+  e.preventDefault();
+  const enabled = document.getElementById("pageEnabled").checked;
+  const slug = document.getElementById("pageSlug").value.trim();
+  // Turning the page off sends no address, so a bad one in the box can't stop it.
+  return putPage(e.type === "change" && !enabled ? { enabled } : { enabled, slug });
+}
+
+async function putPage(change) {
   try {
     const jwt = await getJwt();
     const res = await fetch("/api/page", {
@@ -272,7 +336,7 @@ async function savePage(e) {
         Authorization: `Bearer ${jwt}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ enabled: pageEnabled.checked, slug: pageSlug.value.trim() }),
+      body: JSON.stringify(change),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || "Save failed");
@@ -297,6 +361,7 @@ document.getElementById("cvFile").addEventListener("change", (e) => {
 });
 document.getElementById("pageEnabled").addEventListener("change", savePage);
 document.getElementById("pageForm").addEventListener("submit", savePage);
+document.getElementById("pagePublish").addEventListener("click", publishPage);
 
 // ── Job board ────────────────────────────────────────────────────────────────
 

@@ -1,9 +1,10 @@
 // Opt-in portfolio pages: each user who turns one on gets a public page at
 // <slug>.<PAGES_DOMAIN>, built from their CV. pages_cv.py writes the content
-// (data/page-content/<id>.json); this module keeps the user's settings
+// (data/page-content/<id>.json), a draft only its user sees until they publish
+// it (a copy in data/page-published/<id>.json, the one served); this module keeps the user's settings
 // (data/pages/<id>.json), checks slugs, and renders the HTML.
 
-import { readdir, unlink } from "fs/promises";
+import { mkdir, readdir, unlink } from "fs/promises";
 import path from "path";
 
 export interface PageSettings {
@@ -71,18 +72,35 @@ function contentPath(dir: string, userId: number): string {
   return path.join(dir, "page-content", `${userId}.json`);
 }
 
+function publishedPath(dir: string, userId: number): string {
+  return path.join(dir, "page-published", `${userId}.json`);
+}
+
 export async function readSettings(dir: string, userId: number): Promise<PageSettings | null> {
   const file = Bun.file(settingsPath(dir, userId));
   return (await file.exists()) ? file.json() : null;
 }
 
 export async function writeSettings(dir: string, userId: number, settings: PageSettings): Promise<void> {
+  await mkdir(path.join(dir, "pages"), { recursive: true });
   await Bun.write(settingsPath(dir, userId), JSON.stringify(settings, null, 1));
 }
 
+/** The draft: the latest content made from the user's CV, published or not. */
 export async function readContent(dir: string, userId: number): Promise<PageContent | null> {
   const file = Bun.file(contentPath(dir, userId));
   return (await file.exists()) ? file.json() : null;
+}
+
+/** The content the user last published, which is what the public sees. */
+export async function readPublished(dir: string, userId: number): Promise<PageContent | null> {
+  const file = Bun.file(publishedPath(dir, userId));
+  return (await file.exists()) ? file.json() : null;
+}
+
+export async function publishContent(dir: string, userId: number, content: PageContent): Promise<void> {
+  await mkdir(path.join(dir, "page-published"), { recursive: true });
+  await Bun.write(publishedPath(dir, userId), JSON.stringify(content));
 }
 
 async function allSettings(dir: string): Promise<{ userId: number; settings: PageSettings }[]> {
@@ -99,6 +117,7 @@ async function allSettings(dir: string): Promise<{ userId: number; settings: Pag
 
 export async function removeContent(dir: string, userId: number): Promise<void> {
   await unlink(contentPath(dir, userId)).catch(() => {});
+  await unlink(publishedPath(dir, userId)).catch(() => {});
 }
 
 /** The user who holds this slug (even with their page off), or null if it's free. */
@@ -107,13 +126,14 @@ export async function slugOwner(dir: string, slug: string): Promise<number | nul
   return match ? match.userId : null;
 }
 
-/** The enabled page with this slug, with its owner's id, or null. */
+/** The enabled page with this slug, with its owner's id, or null. A page whose
+ *  CV is gone is never served, even if its content was left behind. */
 export async function findPage(
   dir: string, slug: string
 ): Promise<{ userId: number; settings: PageSettings; content: PageContent } | null> {
   const match = (await allSettings(dir)).find((s) => s.settings.enabled && s.settings.slug === slug);
-  if (!match) return null;
-  const content = await readContent(dir, match.userId);
+  if (!match || !(await Bun.file(path.join(dir, "cv", `${match.userId}.pdf`)).exists())) return null;
+  const content = await readPublished(dir, match.userId);
   return content ? { ...match, content } : null;
 }
 

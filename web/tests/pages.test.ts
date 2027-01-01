@@ -7,7 +7,7 @@ import { tmpdir } from "os";
 import path from "path";
 import {
   cvHash, findPage, renderNotFound, renderPage, removeContent, slugFromHost, slugOwner,
-  slugProblem, writeSettings, type PageContent,
+  publishContent, slugProblem, writeSettings, type PageContent,
 } from "../lib/pages";
 
 const DOMAIN = "hireme.sk";
@@ -121,9 +121,13 @@ describe("storage lookups", () => {
   beforeAll(async () => {
     dir = await mkdtemp(path.join(tmpdir(), "hireme-pages-"));
     await mkdir(path.join(dir, "pages"), { recursive: true });
-    await mkdir(path.join(dir, "page-content"), { recursive: true });
+    await mkdir(path.join(dir, "cv"), { recursive: true });
     await writeSettings(dir, 1, { enabled: true, slug: "jane", updatedAt: "" });
-    await Bun.write(path.join(dir, "page-content", "1.json"), JSON.stringify(page));
+    await publishContent(dir, 1, page);
+    await Bun.write(path.join(dir, "cv", "1.pdf"), "cv");
+    await Bun.write(path.join(dir, "cv", "3.pdf"), "cv");
+    await writeSettings(dir, 4, { enabled: true, slug: "no-cv", updatedAt: "" });
+    await publishContent(dir, 4, page);
     await writeSettings(dir, 2, { enabled: false, slug: "off-page", updatedAt: "" });
     await writeSettings(dir, 3, { enabled: true, slug: "no-content", updatedAt: "" });
   });
@@ -138,11 +142,15 @@ describe("storage lookups", () => {
     expect(await slugOwner(dir, "free")).toBeNull();
   });
 
-  test("findPage serves only enabled pages that have content", async () => {
+  test("findPage serves only enabled pages that were published", async () => {
     expect((await findPage(dir, "jane"))?.userId).toBe(1);
     expect(await findPage(dir, "off-page")).toBeNull();
     expect(await findPage(dir, "no-content")).toBeNull();
     expect(await findPage(dir, "free")).toBeNull();
+  });
+
+  test("findPage never serves content whose CV is gone", async () => {
+    expect(await findPage(dir, "no-cv")).toBeNull();
   });
 
   test("removeContent takes a page down without touching its settings", async () => {
