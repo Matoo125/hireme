@@ -96,6 +96,8 @@ touched by the scrape; it's entirely separate from `jobs.csv`.
 
 **Email digest** (opt-in, `web/lib/digest.ts`): a logged-in user enters an address, since the login token carries none. The server emails a confirmation link through Resend, at most one a minute and five a day per user. Nothing else goes to an address until it is confirmed. After each scrape, `web/digest.ts` (run by `scrape_and_sync.sh` after fit scoring, when `RESEND_API_KEY` is set) emails each confirmed user the feed's selection, limited to jobs first seen on or after the day they confirmed and never emailed before. The ids sent are kept, the last 2,000. A user with nothing new gets no email. A failed send keeps those jobs for the next run and makes the run exit non-zero. Every digest carries an unsubscribe link and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058). The confirm and unsubscribe links (`/digest/{confirm,unsubscribe}/<token>`) show a page with a button on GET and act on POST, so link-following mail scanners change nothing. A one-click POST unsubscribes directly. Changing the address starts a new unconfirmed digest with new tokens, keeping the ids already sent. Logs name users by id, never by address.
 
+**Daily limits** (`web/lib/usage.ts`): runs that call Claude are counted per user over 24 hours in `data/usage/<id>.json`: 3 CV scorings (a further new CV waits for the daily update), 20 drafts, 5 CV suggestions and 5 page remakes. Over the limit, the request gets 429 with a message. `LIMIT_FIT`, `LIMIT_DRAFT`, `LIMIT_ADVICE` and `LIMIT_PAGE` change them; `ADMIN_USER_IDS` have none.
+
 **Custom (user-added) jobs**: a logged-in user can paste a job link and the server fetches it
 (via `web/lib/fetch-page.ts`, SSRF-guarded) to fill in a title from `og:title`/`<title>`,
 falling back to the link's hostname if the fetch fails or the title can't be found. Stored as a
@@ -181,7 +183,7 @@ copy from: Algolia-backed (`eighty_thousand_hours.py`), SSR-embedded JSON
 | Method | Path | Response |
 |---|---|---|
 | GET | `/api/jobs` | 200, full `jobs.csv` as JSON array of objects (all columns as strings); 500 `{error}` if the CSV can't be read |
-| GET/POST/DELETE | `/api/cv`, `/api/cv/file` | CV upload/download/delete (PDF, 10 MB max). Auth required. |
+| GET/POST/DELETE | `/api/cv`, `/api/cv/file` | CV upload/download/delete (PDF by content, 10 MB max). Deleting it deletes what was made from it: page, advice, drafts and fit scores. Auth required. |
 | GET/POST | `/api/cv/advice` | GET → `{status, error, generatedAt, jobTitles, advice}`; `status` is `no-cv`, `none`, `generating`, `ready` or `stale` (made from an earlier CV); `error` explains the last failed run (or that there were no jobs to compare with). POST starts a run (400 without a CV) and returns the same. Auth required. |
 | GET/PUT | `/api/answers` | GET → `{answers: [{question, answer}], starters}`; PUT `{answers}` saves the list (400 with the reason past the limits). Auth required. |
 | GET/PUT | `/api/preferences` | Liked/hidden id sets, plus `visits: {last, previous}` (dates; dropped if malformed). Auth required. |

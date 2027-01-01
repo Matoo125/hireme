@@ -441,10 +441,11 @@ async function uploadCv() {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || "Upload failed");
     }
-    cvStatus.textContent = "CV uploaded.";
+    const { scoringNow = true } = await res.json().catch(() => ({}));
+    cvStatus.textContent = t(scoringNow ? "cv.done" : "cv.doneScoredLater");
     fileInput.value = "";
     document.getElementById("cvUploadBtn").disabled = true;
-    setTimeout(() => { cvStatus.hidden = true; }, 2500);
+    setTimeout(() => { cvStatus.hidden = true; }, scoringNow ? 2500 : 15000);
     await loadCvInfo();
     loadFit();
     loadPageInfo();
@@ -488,7 +489,11 @@ async function deleteCv() {
     document.getElementById("cvInfo").hidden = true;
     document.getElementById("cvAdvice").hidden = true;
     setupState.cv = false;
-    renderSetup();
+    fitScores.clear();
+    fitSortOption.hidden = true;
+    if (sortEl.value === "fit_desc") sortEl.value = "posted_desc";
+    showFitScoring(false, 0);
+    render();
     loadPageInfo();
   } catch (err) {
     alert(err.message);
@@ -1456,8 +1461,8 @@ async function loadFit() {
     const jwt = await getJwt();
     const res = await fetch("/api/fit", { headers: { Authorization: `Bearer ${jwt}` } });
     if (!res.ok) return;
-    const { scores, scoring } = await res.json();
-    showFitScoring(Boolean(scoring), Object.keys(scores || {}).length);
+    const { scores, scoring, unreadable } = await res.json();
+    showFitScoring(Boolean(scoring), Object.keys(scores || {}).length, Boolean(unreadable));
     fitScores.clear();
     for (const [id, entry] of Object.entries(scores || {})) fitScores.set(id, entry);
     fitSortOption.hidden = fitScores.size === 0;
@@ -1472,13 +1477,13 @@ async function loadFit() {
 let fitScoring = false;
 let fitPollTimer = 0;
 
-function showFitScoring(scoring, count) {
+function showFitScoring(scoring, count, unreadable = false) {
   fitScoring = scoring;
   const status = document.getElementById("cvFitStatus");
-  status.hidden = !scoring;
+  status.hidden = !scoring && !unreadable;
   status.textContent = scoring
     ? t("fit.scoring", { progress: count ? t("fit.progress", { n: count }) : t("fit.starting") })
-    : "";
+    : unreadable ? t("fit.unreadable") : "";
   clearTimeout(fitPollTimer);
   if (scoring) fitPollTimer = setTimeout(loadFit, 15000);
   renderSetup();

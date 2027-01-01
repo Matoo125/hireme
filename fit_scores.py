@@ -28,6 +28,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import statistics
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -180,13 +181,31 @@ def score_user(user_id, jobs, data_dir, dry_run=False, workers=4, client=None):
         return _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client)
 
 
+class CvChanged(Exception):
+    """The CV was replaced or deleted while it was being scored."""
+
+
+def file_version(path):
+    """Differs once the file is replaced; None when it's gone."""
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    except FileNotFoundError:
+        return None
+
+
 def _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client):
+    version = file_version(cv_path)
     cv_pdf = cv_path.read_bytes()
     cv_hash = hashlib.sha256(cv_pdf).hexdigest()
     fit_path = data_dir / "fit" / f"{user_id}.json"
     saved = read_json(fit_path, {})
     current = saved.get("cv") == cv_hash and saved.get("model") == MODEL and saved.get("input") == INPUT_VERSION
     scores = saved.get("scores", {}) if current else {}
+    if current and saved.get("unreadable"):
+        # Not a failure: nothing to retry until the user uploads another.
+        print(f"User {user_id}: CV can't be read, skipped")
+        return 0, 0
     listed = {job["id"] for job in jobs}
     scores = {i: s for i, s in scores.items() if i in listed}
     todo = [job for job in jobs if job["id"] not in scores]
@@ -202,14 +221,21 @@ def _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client):
     failed = 0
     done = 0
 
-    def save():
-        write_json(fit_path, {"cv": cv_hash, "model": MODEL, "input": INPUT_VERSION, "scores": scores})
+    def save(**extra):
+        # Never for a CV the user has deleted or replaced, even if that
+        # happens during the write (the lock keeps other runs out).
+        if file_version(cv_path) == version:
+            write_json(fit_path, {"cv": cv_hash, "model": MODEL, "input": INPUT_VERSION, "scores": scores, **extra})
+            if file_version(cv_path) != version:
+                fit_path.unlink(missing_ok=True)
 
     # Failures no other job would get past: a bad key, no connection.
     fatal = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.APIConnectionError)
     fatal_error = None
 
     def run(job):
+        if file_version(cv_path) != version:
+            return job, None, CvChanged()
         try:
             return job, scorer.score(job), None
         # ValueError: output that doesn't parse (cut off by max_tokens, say).
@@ -227,6 +253,14 @@ def _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client):
                 failed += len(batch)
                 continue
             for job, result, exc in pool.map(run, batch):
+                if isinstance(exc, CvChanged):
+                    continue
+                if batch is first and isinstance(exc, anthropic.BadRequestError) and re.search(r"\bpdf\b", str(exc), re.I):
+                    # Damaged, locked or too long: the same for every job, today and tomorrow.
+                    scores.clear()
+                    save(unreadable=True)
+                    print(f"  CV can't be read: {exc}", file=sys.stderr)
+                    return 0, 0
                 if result is None:
                     failed += 1
                     if isinstance(exc, fatal):
@@ -240,6 +274,8 @@ def _score_user(user_id, cv_path, jobs, data_dir, dry_run, workers, client):
     # keeps saying "no fit scores yet" instead of showing an empty list.
     if done or saved:
         save()
+    if file_version(cv_path) != version:
+        print("  stopped: the CV was replaced or deleted during the run")
     u = scorer.usage
     if fatal_error:
         print(f"  stopped after the first request failed: {fatal_error}", file=sys.stderr)
