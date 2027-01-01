@@ -2,6 +2,7 @@
 // reading the jobs CSV produced by scrape_80000hours_jobs.py.
 
 import { writeFileAtomic } from "./lib/write-file";
+import { historyJobs, jobInfo, readJson, withFile, writeJson, type JobInfo } from "./lib/user-data";
 import { STARTER_QUESTIONS, answersHash, cleanAnswers, readAnswers, writeAnswers, type SavedAnswer } from "./lib/answers";
 import path from "path";
 import { mkdir, rm, stat, unlink } from "fs/promises";
@@ -36,6 +37,8 @@ const CV_DIR = path.join(DATA_DIR, "cv");
 const PREFS_DIR = path.join(DATA_DIR, "preferences");
 const APPS_DIR = path.join(DATA_DIR, "applications");
 const CUSTOM_JOBS_DIR = path.join(DATA_DIR, "custom-jobs");
+// The scrape's daily snapshots (scrapers/history.py); read-only here.
+const HISTORY_DIR = path.join(DATA_DIR, "history");
 // Written by fit_scores.py after each scrape; read-only here.
 const FIT_DIR = process.env.FIT_DIR ?? path.join(DATA_DIR, "fit");
 // Portfolio pages are served at <slug>.<PAGES_DOMAIN> (lib/pages.ts).
@@ -413,7 +416,8 @@ const PAGE_HEADERS = {
   // A page is text and inline styles only: nothing from elsewhere runs or loads.
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
-  "Cache-Control": "public, max-age=300",
+  // Turning a page off or editing it has to show right away.
+  "Cache-Control": "no-cache",
 };
 
 // ── Job feeds ────────────────────────────────────────────────────────────────
@@ -619,22 +623,26 @@ function customJobsPath(userId: number): string {
 }
 
 async function readCustomJobs(userId: number): Promise<CustomJob[]> {
-  const file = Bun.file(customJobsPath(userId));
-  if (!(await file.exists())) return [];
-  return file.json();
+  return readJson(customJobsPath(userId), []);
 }
 
-async function writeCustomJobs(userId: number, jobs: CustomJob[]): Promise<void> {
-  await mkdir(CUSTOM_JOBS_DIR, { recursive: true });
-  await writeFileAtomic(customJobsPath(userId), JSON.stringify(jobs));
+/** What `jobId` is, if it's listed now or the user added it. */
+async function findJobInfo(userId: number, jobId: string): Promise<JobInfo | null> {
+  const { rows } = await loadJobs().catch(() => ({ rows: [] as Record<string, string>[] }));
+  return jobInfo(rows.find((r) => r.id === jobId) ?? (await readCustomJobs(userId)).find((j) => j.id === jobId));
 }
 
-// Strips query/UTM params and a trailing slash, mirroring scrapers/dedupe.py's
-// link normalization, so re-adding the same posting (with a different
-// tracking suffix) resolves to the same stable id instead of a duplicate row.
+// Strips tracking params and a trailing slash, so re-adding the same posting
+// (with a different tracking suffix) finds the one already added. The rest of
+// the query and the #fragment stay: careers pages name the job there
+// (/careers?ashby_jid=..., /careers#role-cook). Keep the list in step with
+// TRACKING_RE in scrapers/dedupe.py.
+const TRACKING_PARAM = /^(utm_.*|_ga|_gl|gclid|fbclid|mc_[ce]id|ref|referrer|referral-source|source|src|int_campaign|rcm|usp|embed|lang|language)$/i;
 function normalizeLink(link: string): string {
   const url = new URL(link);
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+  const kept = [...url.searchParams].filter(([name]) => !TRACKING_PARAM.test(name)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const query = kept.length ? `?${new URLSearchParams(kept)}` : "";
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "") + query + (url.hash === "#" ? "" : url.hash);
 }
 
 function customJobId(normalizedLink: string): string {
@@ -1065,7 +1073,7 @@ Bun.serve({
         const visits = { last: date(body.visits?.last), previous: date(body.visits?.previous) };
         const data = { liked, hidden, ...(visits.last ? { visits } : {}) };
         await mkdir(PREFS_DIR, { recursive: true });
-        await writeFileAtomic(prefsPath(user.id), JSON.stringify(data));
+        await withFile(prefsPath(user.id), () => writeJson(prefsPath(user.id), data));
         return Response.json(data);
       }
 
@@ -1118,16 +1126,29 @@ Bun.serve({
 
       // GET /api/applications
       if (url.pathname === "/api/applications" && req.method === "GET") {
-        const file = Bun.file(appsPath(user.id));
-        if (!(await file.exists())) {
-          return Response.json({ error: "No applications" }, { status: 404 });
-        }
-        return Response.json(await file.json());
+        const file = appsPath(user.id);
+        const apps = await withFile(file, async () => {
+          const apps = await readJson<Record<string, any> | null>(file, null);
+          // Saved before applications kept what job they're for: fill it in.
+          const missing = Object.keys(apps ?? {}).filter((id) => !apps![id].job);
+          let found = false;
+          for (const id of missing) {
+            const job = (await findJobInfo(user.id, id)) ?? (await historyJobs(HISTORY_DIR)).get(id);
+            if (job) { apps![id].job = job; found = true; }
+          }
+          if (found) await writeJson(file, apps);
+          return apps;
+        });
+        if (!apps) return Response.json({ error: "No applications" }, { status: 404 });
+        return Response.json(apps);
       }
 
       // PUT /api/applications/:jobId
       if (jobId && req.method === "PUT") {
-        const body = await req.json();
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body !== "object") {
+          return Response.json({ error: "Expected JSON" }, { status: 400 });
+        }
         if (body.status && !VALID_STATUSES.includes(body.status)) {
           return Response.json({ error: "Invalid status" }, { status: 400 });
         }
@@ -1136,34 +1157,37 @@ Bun.serve({
             && body.checked.every((c: unknown) => typeof c === "string" && c.length <= 300))) {
           return Response.json({ error: "checked must be a list of at most 50 items" }, { status: 400 });
         }
-        await mkdir(APPS_DIR, { recursive: true });
-        const file = Bun.file(appsPath(user.id));
-        const apps: Record<string, any> = (await file.exists())
-          ? await file.json()
-          : {};
-        const existing = apps[jobId];
-        const now = new Date().toISOString();
-        apps[jobId] = {
-          status: body.status ?? existing?.status ?? "interested",
-          notes: body.notes ?? existing?.notes ?? "",
-          motivationLetter:
-            body.motivationLetter ?? existing?.motivationLetter ?? "",
-          checked: body.checked ?? existing?.checked ?? [],
-          createdAt: existing?.createdAt ?? now,
-          updatedAt: now,
-        };
-        await writeFileAtomic(appsPath(user.id), JSON.stringify(apps));
-        return Response.json(apps[jobId]);
+        const file = appsPath(user.id);
+        const saved = await withFile(file, async () => {
+          const apps = await readJson<Record<string, any>>(file, {});
+          const existing = apps[jobId];
+          const now = new Date().toISOString();
+          const job = (await findJobInfo(user.id, jobId)) ?? existing?.job ?? jobInfo(body.job);
+          apps[jobId] = {
+            status: body.status ?? existing?.status ?? "interested",
+            notes: body.notes ?? existing?.notes ?? "",
+            motivationLetter:
+              body.motivationLetter ?? existing?.motivationLetter ?? "",
+            checked: body.checked ?? existing?.checked ?? [],
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            ...(job ? { job } : {}),
+          };
+          await writeJson(file, apps);
+          return apps[jobId];
+        });
+        return Response.json(saved);
       }
 
       // DELETE /api/applications/:jobId
       if (jobId && req.method === "DELETE") {
-        const file = Bun.file(appsPath(user.id));
-        if (await file.exists()) {
-          const apps: Record<string, any> = await file.json();
+        const file = appsPath(user.id);
+        await withFile(file, async () => {
+          const apps = await readJson<Record<string, any>>(file, {});
+          if (!(jobId in apps)) return;
           delete apps[jobId];
-          await writeFileAtomic(appsPath(user.id), JSON.stringify(apps));
-        }
+          await writeJson(file, apps);
+        });
         return Response.json({ ok: true });
       }
 
@@ -1204,9 +1228,10 @@ Bun.serve({
           return Response.json({ error: "Invalid URL" }, { status: 400 });
         }
 
-        const jobs = await readCustomJobs(user.id);
         const id = customJobId(normalized);
-        const existing = jobs.find((j) => j.id === id);
+        // By link too: ids made before the query counted differ from today's.
+        const isSame = (j: CustomJob) => j.id === id || normalizeLink(j.link) === normalized;
+        const existing = (await readCustomJobs(user.id)).find(isSame);
         if (existing) return Response.json(existing);
 
         let title = typeof body.title === "string" ? body.title.trim() : "";
@@ -1236,17 +1261,25 @@ Bun.serve({
           salary_range: "",
           tags: "",
         };
-        jobs.push(job);
-        await writeCustomJobs(user.id, jobs);
-        return Response.json(job, { status: 201 });
+        // Read again: fetching the title took a while, and others may have been added.
+        const file = customJobsPath(user.id);
+        const added = await withFile(file, async () => {
+          const jobs = await readCustomJobs(user.id);
+          const already = jobs.find(isSame);
+          if (!already) await writeJson(file, [...jobs, job]);
+          return already;
+        });
+        return added ? Response.json(added) : Response.json(job, { status: 201 });
       }
 
       // DELETE /api/custom-jobs/:id
       if (req.method === "DELETE") {
         const id = url.pathname.slice("/api/custom-jobs/".length);
-        const jobs = await readCustomJobs(user.id);
-        const next = jobs.filter((j) => j.id !== id);
-        await writeCustomJobs(user.id, next);
+        const file = customJobsPath(user.id);
+        await withFile(file, async () => {
+          const jobs = await readCustomJobs(user.id);
+          await writeJson(file, jobs.filter((j) => j.id !== id));
+        });
         return Response.json({ ok: true });
       }
 
@@ -1299,11 +1332,14 @@ Bun.serve({
           return Response.json({ error: "openToWork must be true or false" }, { status: 400 });
         }
         const current = await readSettings(DATA_DIR, user.id);
-        const slug = typeof body.slug === "string" ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
+        // Turning a page off must always work, so it ignores any address sent along.
+        const turningOff = current?.enabled === true && !body.enabled;
+        const slug = typeof body.slug === "string" && !turningOff
+          ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
         if (!slug && body.enabled) {
           return Response.json({ error: "Choose an address for your page" }, { status: 400 });
         }
-        if (slug) {
+        if (slug && !turningOff) {
           const problem = slugProblem(slug);
           if (problem) return Response.json({ error: problem }, { status: 400 });
           const owner = await slugOwner(DATA_DIR, slug);

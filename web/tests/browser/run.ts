@@ -141,6 +141,7 @@ const PAGE_CONTENT = JSON.stringify({
 });
 
 async function resetData() {
+  await rm(path.join(dir, "data", "applications"), { recursive: true, force: true }); // left by the last test
   await Bun.write(path.join(dir, "data", "page-content", "7.json"), PAGE_CONTENT);
   await Bun.write(DRAFT_PATH, DRAFT);
   await Bun.write(KIT_DRAFT_PATH, KIT_DRAFT);
