@@ -68,7 +68,7 @@ to the server, doesn't sync across devices, wiped on clearing site data.
 Logged-in users (auth via `api.altfresh.sk`, a bearer JWT verified against its JWKS — see §5) get
 server-persisted per-user data under `data/`, one JSON file per user id, created on first
 write: `cv/<id>.json`+`.pdf` (uploaded CV), `preferences/<id>.json` (liked/hidden and visit days, synced up from
-`localStorage`), `applications/<id>.json` (tracked jobs: status, notes, motivation letter), and
+`localStorage`), `applications/<id>.json` (tracked jobs: status, notes, motivation letter, and the job's title, organization and link, so it still shows in the Tracked view once it's delisted), and
 `custom-jobs/<id>.json` (jobs added by link — see below), `fit/<id>.json` (fit scores, below), `pages/<id>.json` (portfolio page settings) and `page-content/<id>.json` (the page's draft text, made from the CV, below) and `page-published/<id>.json` (the version its user published). None of this is checked into git or
 touched by the scrape; it's entirely separate from `jobs.csv`.
 
@@ -153,7 +153,7 @@ copy from: Algolia-backed (`eighty_thousand_hours.py`), SSR-embedded JSON
 | GET | `/api/jobs` | 200, full `jobs.csv` as JSON array of objects (all columns as strings); 500 `{error}` if the CSV can't be read |
 | GET/POST/DELETE | `/api/cv`, `/api/cv/file` | CV upload/download/delete (PDF, 10 MB max). Auth required. |
 | GET/PUT | `/api/preferences` | Liked/hidden id sets, plus `visits: {last, previous}` (dates; dropped if malformed). Auth required. |
-| GET, PUT/DELETE `/:jobId` | `/api/applications` | Tracked-application status/notes/letter per job. Auth required. |
+| GET, PUT/DELETE `/:jobId` | `/api/applications` | Tracked-application status/notes/letter per job, plus `job: {title, organization_name, link}`, which the server fills in from the listing (or, for older entries, `data/history/`). Writes to one user's file take turns (`web/lib/user-data.ts`). The web app keeps changes in `localStorage` until the server confirms them, and retries. Auth required. |
 | GET | `/api/fit` | 200 `{model, scores: {jobId: {score, reason, scored_at}}}` for this user, 404 if they aren't scored. Auth required. |
 | GET/PUT | `/api/page` | GET → `{enabled, slug, url, status, live, generatedAt}`; `live` says whether a published version is up; `status` is `off`, `no-cv`, `generating`, `review` (draft waiting to be published), `ready` (draft published) or `failed` (no run is going and the content isn't from the current CV; PUT `{enabled: true}` retries). PUT `{enabled, slug?}` turns the page on or off and sets its address: 400 on a bad address or body, 409 if another user holds it. Turning a page off ignores `slug`, so it can't be refused over an address. Auth required. |
 | GET | `/api/page/preview` | The draft, `{generatedAt, html}`; 404 if there is none. Auth required. |

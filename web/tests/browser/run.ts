@@ -63,6 +63,7 @@ await copyFile(path.join(HERE, "fixture", "scraped.json"), files.scraped);
 // Fit scores for the plain user (id 7) on the first three fixture jobs, as
 // fit_scores.py would write them; fit.js reads FIT_SCORES to check them.
 const fitDir = path.join(dir, "fit");
+const dataDir = path.join(dir, "data");
 const fixtureIds = (await Bun.file(files.scraped).json()).slice(0, 3).map((j: { id: string }) => j.id);
 const FIT_SCORES = Object.fromEntries(fixtureIds.map((id: string, i: number) => [
   id, { score: [91, 55, 12][i], reason: `Reason ${i}`, scored_at: "2026-10-25" },
@@ -70,6 +71,7 @@ const FIT_SCORES = Object.fromEntries(fixtureIds.map((id: string, i: number) => 
 await Bun.write(path.join(fitDir, "7.json"), JSON.stringify({ cv: "x", model: "test", scores: FIT_SCORES }));
 
 async function resetData() {
+  await rm(dataDir, { recursive: true, force: true }); // what the last test saved to the accounts
   await Bun.write(files.overrides, "# Browser tests.\n");
   const proc = Bun.spawn(
     ["python3", "-m", "scrapers.overrides", "rebuild",
@@ -104,6 +106,7 @@ const server = Bun.spawn(["bun", "run", "server.ts"], {
     PORT: String(port),
     HOST: "127.0.0.1",
     JOBS_CSV: files.jobs,
+    DATA_DIR: dataDir,
     OVERRIDES_PATH: files.overrides,
     SCRAPED_JSON: files.scraped,
     ADMIN_USER_IDS: "2",

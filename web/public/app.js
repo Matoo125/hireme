@@ -381,6 +381,7 @@ const downloadCsvEl = document.getElementById("downloadCsv");
 const clearGridFiltersEl = document.getElementById("clearGridFilters");
 
 let jobs = [];
+let customJobsLoaded = false;
 const activeTags = new Set();
 
 // Admins (ADMIN_USER_IDS on the server) can correct scraped values in the
@@ -644,39 +645,102 @@ function attachTextField(textarea, jobId, key, toolbar) {
   }).catch((err) => console.warn("Rich-text editor unavailable, using plain text:", err));
 }
 
-async function saveApplication(jobId, data) {
-  applications.set(jobId, data);
-  saveAppsToStorage();
-  if (!isLoggedIn()) return;
+// Changes the server hasn't confirmed yet, kept per account in localStorage so
+// a failed save is retried, even after a reload, instead of being lost:
+// job id → the application, or null for one that was untracked.
+const unsyncedKey = () => `jobBoard.unsyncedApps.${getUser() || ""}`;
+const RETRY_MS = 30_000;
+let syncing = null;
+let syncRetry = null;
+
+function loadUnsynced() {
   try {
-    const jwt = await getJwt();
-    fetch(`/api/applications/${encodeURIComponent(jobId)}`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(data),
-    });
-  } catch {}
+    return JSON.parse(localStorage.getItem(unsyncedKey()) || "{}");
+  } catch {
+    return {};
+  }
 }
 
-async function deleteApplication(jobId) {
+function markUnsynced(entries) {
+  localStorage.setItem(unsyncedKey(), JSON.stringify({ ...loadUnsynced(), ...entries }));
+}
+
+/** Send every unsynced change, one at a time, so an older save can't land after a newer one. */
+function syncApplications() {
+  syncing ??= sendUnsynced().finally(() => { syncing = null; });
+  return syncing;
+}
+
+async function sendUnsynced() {
+  clearTimeout(syncRetry);
+  const key = unsyncedKey();
+  const failed = new Set();
+  while (isLoggedIn() && unsyncedKey() === key) {
+    const next = Object.entries(loadUnsynced()).find(([id]) => !failed.has(id));
+    if (!next) break;
+    const [id, entry] = next;
+    const body = JSON.stringify(entry);
+    try {
+      const jwt = await getJwt();
+      if (unsyncedKey() !== key) return; // someone else logged in meanwhile
+      const res = await fetch(`/api/applications/${encodeURIComponent(id)}`, {
+        method: entry ? "PUT" : "DELETE",
+        headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        ...(entry ? { body } : {}),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (unsyncedKey() !== key) return;
+      // Unless it changed again while it was being sent.
+      const now = loadUnsynced();
+      if (JSON.stringify(now[id]) === body) {
+        delete now[id];
+        localStorage.setItem(key, JSON.stringify(now));
+      }
+    } catch (err) {
+      console.warn(`Could not save application ${id}:`, err);
+      failed.add(id);
+    }
+  }
+  const unsaved = failed.size > 0 && isLoggedIn();
+  const status = document.getElementById("saveStatus");
+  status.hidden = !unsaved;
+  if (unsaved) {
+    status.textContent = `${failed.size} application change${failed.size === 1 ? "" : "s"} couldn't be saved to your account. `
+      + "They're kept in this browser and will be retried.";
+    syncRetry = setTimeout(syncApplications, RETRY_MS);
+  }
+}
+
+window.addEventListener("online", () => syncApplications());
+
+/** What to keep about a job with its application, for when it's no longer listed. */
+function jobSnapshot(jobId) {
+  const job = jobs.find((j) => j.id === jobId);
+  return job && { title: job.title || "", organization_name: job.organization_name || "", link: job.link || "" };
+}
+
+function saveApplication(jobId, data) {
+  const job = jobSnapshot(jobId) ?? data.job;
+  const entry = job ? { ...data, job } : data;
+  applications.set(jobId, entry);
+  saveAppsToStorage();
+  if (!isLoggedIn()) return;
+  markUnsynced({ [jobId]: entry });
+  syncApplications();
+}
+
+function deleteApplication(jobId) {
   applications.delete(jobId);
   saveAppsToStorage();
   if (!isLoggedIn()) return;
-  try {
-    const jwt = await getJwt();
-    fetch(`/api/applications/${encodeURIComponent(jobId)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${jwt}` },
-    });
-  } catch {}
+  markUnsynced({ [jobId]: null });
+  syncApplications();
 }
 
 async function loadApplications() {
   if (!isLoggedIn()) return;
   try {
+    await syncApplications();
     const jwt = await getJwt();
     const res = await fetch("/api/applications", {
       headers: { Authorization: `Bearer ${jwt}` },
@@ -685,23 +749,36 @@ async function loadApplications() {
       const data = await res.json();
       applications.clear();
       for (const [id, entry] of Object.entries(data)) applications.set(id, entry);
+      // What couldn't be sent is newer than the server's copy.
+      for (const [id, entry] of Object.entries(loadUnsynced())) {
+        if (entry) applications.set(id, entry);
+        else applications.delete(id);
+      }
       saveAppsToStorage();
       render();
     } else if (res.status === 404 && applications.size) {
       // Push local state up to the server
-      for (const [id, entry] of applications) {
-        const jwt2 = await getJwt();
-        fetch(`/api/applications/${encodeURIComponent(id)}`, {
-          method: "PUT",
-          headers: {
-            Authorization: `Bearer ${jwt2}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(entry),
-        });
-      }
+      markUnsynced(Object.fromEntries(applications));
+      await syncApplications();
     }
   } catch {}
+}
+
+/** Tracked applications whose job is gone from the boards, as jobs to show in the Tracked view. */
+function delistedJobs() {
+  if (!jobs.length) return [];
+  const listed = new Set(jobs.map((j) => j.id));
+  return [...applications]
+    // Jobs added by link load after the rest: until then they aren't missing.
+    .filter(([id]) => !listed.has(id) && (customJobsLoaded || !id.startsWith("custom-")))
+    .map(([id, app]) => ({
+      id,
+      title: app.job?.title || "Job no longer listed",
+      organization_name: app.job?.organization_name || "",
+      link: app.job?.link || "",
+      source: "No longer listed",
+      delisted: true,
+    }));
 }
 
 function toggleTracked(jobId) {
@@ -744,6 +821,7 @@ async function loadCustomJobs() {
     });
     if (!res.ok) return;
     const customJobs = await res.json();
+    customJobsLoaded = true;
     jobs = [...jobs.filter((j) => j.source !== "custom"), ...customJobs];
     render();
   } catch {}
@@ -1173,10 +1251,12 @@ function jobCard(job) {
   const titleWrap = document.createElement("div");
   const title = document.createElement("h2");
   title.className = "job-title";
-  const titleLink = document.createElement("a");
-  titleLink.href = job.link || "#";
-  titleLink.target = "_blank";
-  titleLink.rel = "noopener noreferrer";
+  const titleLink = document.createElement(job.delisted && !job.link ? "span" : "a");
+  if (titleLink.tagName === "A") {
+    titleLink.href = job.link || "#";
+    titleLink.target = "_blank";
+    titleLink.rel = "noopener noreferrer";
+  }
   titleLink.textContent = job.title || "Untitled role";
   title.appendChild(titleLink);
   if (isNew(job)) {
@@ -1201,6 +1281,13 @@ function jobCard(job) {
     org.textContent = job.organization_name || "Unknown organization";
   }
   titleWrap.appendChild(org);
+
+  if (job.delisted) {
+    const delistedEl = document.createElement("p");
+    delistedEl.className = "job-delisted";
+    delistedEl.textContent = "No longer listed";
+    titleWrap.appendChild(delistedEl);
+  }
 
   const fit = fitScores.get(job.id);
   if (fit) {
@@ -1391,7 +1478,7 @@ function jobCard(job) {
 function renderViewOptions() {
   const likedCount = jobs.filter((j) => likedJobs.has(j.id) && !hiddenJobs.has(j.id)).length;
   const hiddenCount = jobs.filter((j) => hiddenJobs.has(j.id)).length;
-  const trackedCount = jobs.filter((j) => applications.has(j.id)).length;
+  const trackedCount = jobs.filter((j) => applications.has(j.id)).length + delistedJobs().length;
   const newCount = jobs.filter((j) => isNew(j) && !hiddenJobs.has(j.id)).length;
   const option = (value) => viewEl.querySelector(`option[value="${value}"]`);
   option("liked").textContent = `Liked (${likedCount})`;
@@ -2096,7 +2183,8 @@ function downloadCsv() {
 function render() {
   const term = searchEl.value.trim().toLowerCase();
   const table = layoutEl.value === "table";
-  const unfiltered = jobs.filter(
+  const all = viewEl.value === "tracked" ? [...jobs, ...delistedJobs()] : jobs;
+  const unfiltered = all.filter(
     (j) =>
       matchesSearch(j, term) &&
       matchesActiveTags(j) &&
