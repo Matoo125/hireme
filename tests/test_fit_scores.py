@@ -135,6 +135,45 @@ class ScoreUser(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertFalse((self.data / "fit" / "7.json").exists())
 
+    def test_cv_deleted_or_replaced_during_the_run_saves_nothing_and_stops(self):
+        cv = self.data / "cv" / "7.pdf"
+        def replace():
+            new = self.data / "cv" / "new"
+            new.write_bytes(b"%PDF-1.4 other")
+            new.replace(cv)
+        for change in (replace, cv.unlink):
+            client = FakeClient()
+            def parse(client=client, **kwargs):
+                change()
+                client.messages.parse = client.parse
+                return client.parse(**kwargs)
+            client.messages.parse = parse
+            self.assertEqual(self.run_user(jobs("A", "B", "C"), client)[1], 0)
+            self.assertEqual(len(client.calls), 1)
+            self.assertFalse((self.data / "fit" / "7.json").exists())
+
+    def bad_request(self, message):
+        import anthropic
+        import httpx2
+        response = httpx2.Response(400, request=httpx2.Request("POST", "http://x"))
+        return anthropic.BadRequestError(message, response=response, body=None)
+
+    def test_unreadable_cv_is_tried_once_until_replaced(self):
+        client = FakeClient(error=self.bad_request("The PDF specified was not valid."))
+        self.assertEqual(self.run_user(jobs("A", "B", "C"), client), (0, 0))
+        self.assertEqual(len(client.calls), 1)
+        self.assertTrue(self.saved()["unreadable"])
+        again = FakeClient()
+        self.assertEqual(self.run_user(jobs("A", "B"), again), (0, 0))
+        self.assertEqual(again.calls, [])
+        (self.data / "cv" / "7.pdf").write_bytes(b"%PDF-1.4 fixed")
+        self.assertEqual(self.run_user(jobs("A", "B"), again), (2, 0))
+        self.assertNotIn("unreadable", self.saved())
+
+    def test_other_bad_requests_are_still_failures(self):
+        client = FakeClient(error=self.bad_request("Your credit balance is too low"))
+        self.assertEqual(self.run_user(jobs("A", "B"), client), (0, 2))
+
     def test_a_user_being_scored_elsewhere_is_skipped(self):
         import fcntl
         (self.data / "fit").mkdir()

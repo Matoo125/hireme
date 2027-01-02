@@ -75,7 +75,6 @@ const fixtureIds = (await Bun.file(files.scraped).json()).slice(0, 3).map((j: { 
 const FIT_SCORES = Object.fromEntries(fixtureIds.map((id: string, i: number) => [
   id, { score: [91, 55, 12][i], reason: `Reason ${i}`, scored_at: "2026-10-25" },
 ]));
-await Bun.write(path.join(fitDir, "7.json"), JSON.stringify({ cv: "x", model: "test", scores: FIT_SCORES }));
 
 // CV advice for the plain user, as cv_advice.py would write it for a CV whose
 // bytes are "%PDF-1.4 test cv"; cv-advice.js uploads that CV and checks it shows.
@@ -146,6 +145,7 @@ async function resetData() {
   await Bun.write(DRAFT_PATH, DRAFT);
   await Bun.write(KIT_DRAFT_PATH, KIT_DRAFT);
   await Bun.write(ADVICE_PATH, ADVICE);
+  await Bun.write(path.join(fitDir, "7.json"), JSON.stringify({ cv: "x", model: "test", scores: FIT_SCORES }));
   // A test that stops early can leave its CV behind; every test uploads its own.
   for (const ext of ["pdf", "json"]) await rm(path.join(dir, "data", "cv", `7.${ext}`), { force: true });
   await Bun.write(files.overrides, "# Browser tests.\n");

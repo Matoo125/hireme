@@ -3,6 +3,7 @@
 
 import { writeFileAtomic } from "./lib/write-file";
 import { historyJobs, jobInfo, readJson, withFile, writeJson, type JobInfo } from "./lib/user-data";
+import { limitMessage, useOne, type Kind } from "./lib/usage";
 import { STARTER_QUESTIONS, answersHash, cleanAnswers, readAnswers, writeAnswers, type SavedAnswer } from "./lib/answers";
 import path from "path";
 import { mkdir, rm, stat, unlink } from "fs/promises";
@@ -191,6 +192,11 @@ async function readCvMeta(userId: number): Promise<CvMeta | null> {
   return file.json();
 }
 
+/** Whether a run that calls Claude may start for this user; counts it. Admins have no limit. */
+async function mayRun(userId: number, kind: Kind): Promise<boolean> {
+  return ADMIN_USER_IDS.has(userId) || useOne(DATA_DIR, userId, kind);
+}
+
 // ── Fit scores on upload ─────────────────────────────────────────────────────
 
 // A new CV is scored right away (fit_scores.py, every listed job; it saves as
@@ -200,10 +206,28 @@ async function readCvMeta(userId: number): Promise<CvMeta | null> {
 // Off without an Anthropic key, or with FIT_ON_UPLOAD=0.
 const FIT_ON_UPLOAD = Boolean(process.env.ANTHROPIC_API_KEY) && process.env.FIT_ON_UPLOAD !== "0";
 const fitRuns = new Set<number>();
+const fitRerun = new Set<number>(); // a new CV came during the run, which then stops
+
+/** Score a just uploaded CV now, unless it's scored already or the user is over
+ *  today's limit: then the daily update does it, and this returns false. */
+async function scoreNewCv(userId: number, pdf: Uint8Array): Promise<boolean> {
+  if (!FIT_ON_UPLOAD) return true;
+  const saved = await readJson<{ cv?: string }>(path.join(FIT_DIR, `${userId}.json`), {});
+  if (saved.cv !== cvHash(pdf) && !(await mayRun(userId, "fit"))) return false;
+  startFit(userId);
+  return true;
+}
 
 function startFit(userId: number): void {
-  if (!FIT_ON_UPLOAD || fitRuns.has(userId)) return;
+  if (fitRuns.has(userId)) {
+    fitRerun.add(userId);
+    return;
+  }
   fitRuns.add(userId);
+  const finish = () => {
+    fitRuns.delete(userId);
+    if (fitRerun.delete(userId)) startFit(userId);
+  };
   try {
     const proc = Bun.spawn(
       [PYTHON, "fit_scores.py", "--users", String(userId), "--jobs", CSV_PATH, "--data", DATA_DIR],
@@ -214,10 +238,10 @@ function startFit(userId: number): void {
         // Jobs that failed stay unscored; the daily update retries them.
         if (code !== 0) console.error(`Fit scores for user ${userId} had failures: ${stderr.trim().split("\n").at(-1)}`);
       })
-      .finally(() => fitRuns.delete(userId));
+      .finally(finish);
   } catch (exc) {
     console.error(`Fit scores for user ${userId} could not start: ${exc}`);
-    fitRuns.delete(userId);
+    finish();
   }
 }
 
@@ -381,6 +405,18 @@ function startPageContent(userId: number, force = false): void {
     failed(`could not start: ${exc}`);
     finish();
   }
+}
+
+/** Make the page after it's turned on or a new CV comes, if that needs a run and the user has one left today. */
+async function updatePage(userId: number): Promise<void> {
+  const content = await readContent(DATA_DIR, userId);
+  const pdf = new Uint8Array(await Bun.file(cvPdfPath(userId)).arrayBuffer());
+  const needsRun = !content?.edited && content?.cv !== cvHash(pdf);
+  if (needsRun && !pageJobs.has(userId) && !(await mayRun(userId, "page"))) {
+    pageErrors.set(userId, limitMessage("page"));
+    return;
+  }
+  startPageContent(userId);
 }
 
 async function pageStatus(userId: number, settings: PageSettings | null) {
@@ -749,6 +785,37 @@ function serveAsset(req: Request, asset: Asset): Response {
   return new Response(asset.body, { headers });
 }
 
+// The page's own files, compressed once per change of the file.
+const staticAssets = new Map<string, { version: string; asset: Asset }>();
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript)|image\/svg)/;
+
+async function serveStatic(req: Request, filePath: string): Promise<Response> {
+  const file = Bun.file(filePath);
+  if (!(await file.exists())) return new Response("Not found", { status: 404 });
+  if (!COMPRESSIBLE.test(file.type)) return new Response(file);
+  const info = await stat(filePath);
+  const version = `${info.mtimeMs}-${info.size}`;
+  let cached = staticAssets.get(filePath);
+  if (cached?.version !== version) {
+    cached = { version, asset: toAsset(new Uint8Array(await file.arrayBuffer()), file.type) };
+    staticAssets.set(filePath, cached);
+  }
+  return serveAsset(req, cached.asset);
+}
+
+let jobsAsset: { version: string; asset: Asset } | null = null;
+
+/** A JSON response compressed, if the client takes that and it's big enough to matter. */
+async function compressed(req: Request, res: Response): Promise<Response> {
+  res.headers.set("Vary", "Accept-Encoding");
+  if (!/\bgzip\b/.test(req.headers.get("accept-encoding") ?? "")) return res;
+  const body = new Uint8Array(await res.arrayBuffer());
+  if (body.byteLength < 1024) return new Response(body, res);
+  const headers = new Headers(res.headers);
+  headers.set("Content-Encoding", "gzip");
+  return new Response(Bun.gzipSync(body), { status: res.status, headers });
+}
+
 // ── Server ───────────────────────────────────────────────────────────────────
 
 Bun.serve({
@@ -821,8 +888,11 @@ Bun.serve({
     // ── Jobs API ───────────────────────────────────────────────────────────
     if (url.pathname === "/api/jobs") {
       try {
-        const { rows } = await loadJobs();
-        return Response.json(rows);
+        const { version, rows } = await loadJobs();
+        if (jobsAsset?.version !== version) {
+          jobsAsset = { version, asset: toAsset(new TextEncoder().encode(JSON.stringify(rows)), "application/json;charset=utf-8") };
+        }
+        return serveAsset(req, jobsAsset.asset);
       } catch (err) {
         return Response.json(
           { error: `Could not read ${CSV_PATH}: ${err}` },
@@ -872,7 +942,7 @@ Bun.serve({
       if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
       const res = handleV1(url, { rows: jobs.rows, scrapedAt: await scrapedAt() });
       for (const [key, value] of Object.entries(res.ok ? headers : API_CORS)) res.headers.set(key, value);
-      return res;
+      return compressed(req, res);
     }
 
     // ── Admin: hand corrections ────────────────────────────────────────────
@@ -941,12 +1011,16 @@ Bun.serve({
           return Response.json({ error: "Only PDF files are accepted" }, { status: 400 });
         }
 
-        const body = await req.arrayBuffer();
+        const body = new Uint8Array(await req.arrayBuffer());
         if (body.byteLength === 0) {
           return Response.json({ error: "Empty body" }, { status: 400 });
         }
         if (body.byteLength > MAX_CV_SIZE) {
           return Response.json({ error: "File too large (max 10 MB)" }, { status: 413 });
+        }
+        // Some PDFs have a few bytes before the header; readers allow 1 kB.
+        if (!Buffer.from(body.subarray(0, 1024)).includes("%PDF-")) {
+          return Response.json({ error: "This file isn't a PDF. Export your CV as PDF and upload that." }, { status: 400 });
         }
 
         await mkdir(CV_DIR, { recursive: true });
@@ -957,9 +1031,9 @@ Bun.serve({
           uploadedAt: new Date().toISOString(),
         };
         await writeFileAtomic(cvMetaPath(user.id), JSON.stringify(meta));
-        if ((await readSettings(DATA_DIR, user.id))?.enabled) startPageContent(user.id);
-        startFit(user.id);
-        return Response.json(meta);
+        if ((await readSettings(DATA_DIR, user.id))?.enabled) await updatePage(user.id);
+        const scoringNow = await scoreNewCv(user.id, body);
+        return Response.json({ ...meta, scoringNow });
       }
 
       // GET /api/cv/file — download
@@ -994,6 +1068,9 @@ Bun.serve({
         try { await unlink(path.join(ADVICE_DIR, `${user.id}.json`)); } catch {}
         // And the application drafts.
         await rm(path.join(DRAFTS_DIR, String(user.id)), { recursive: true, force: true });
+        // And the fit scores, whose reasons describe the person. A run still
+        // going sees that the CV is gone and saves nothing.
+        try { await unlink(path.join(FIT_DIR, `${user.id}.json`)); } catch {}
         return Response.json({ ok: true });
       }
 
@@ -1013,6 +1090,9 @@ Bun.serve({
       if (req.method === "POST") {
         if (!(await Bun.file(cvPdfPath(user.id)).exists())) {
           return Response.json({ error: "Upload a CV first" }, { status: 400 });
+        }
+        if (!adviceJobs.has(user.id) && !(await mayRun(user.id, "advice"))) {
+          return Response.json({ error: limitMessage("advice") }, { status: 429 });
         }
         startAdvice(user.id);
         return Response.json(await adviceStatus(user.id));
@@ -1116,7 +1196,13 @@ Bun.serve({
           if (running && running !== draftFor) {
             return Response.json({ error: "Another draft is being written; try again in a minute" }, { status: 409 });
           }
-          if (!running) startDraft(user.id, draftFor);
+          if (!running) {
+            if (!(await mayRun(user.id, "draft"))) {
+              return Response.json({ error: limitMessage("draft") }, { status: 429 });
+            }
+            // Another request may have started one meanwhile.
+            if (!draftJobs.has(user.id)) startDraft(user.id, draftFor);
+          }
           return Response.json(await draftStatus(user.id, draftFor));
         }
         return new Response("Method not allowed", { status: 405 });
@@ -1304,8 +1390,8 @@ Bun.serve({
         if (scoring) return Response.json({ model: null, scores: {}, scoring });
         return Response.json({ error: "No fit scores" }, { status: 404 });
       }
-      const { model, scores } = await file.json();
-      return Response.json({ model, scores, scoring });
+      const { model, scores, unreadable = false } = await file.json();
+      return Response.json({ model, scores, scoring, unreadable });
     }
 
     // ── Portfolio page settings ────────────────────────────────────────────
@@ -1351,7 +1437,7 @@ Bun.serve({
           enabled: body.enabled, slug, openToWork: body.openToWork ?? current?.openToWork ?? false, updatedAt: new Date().toISOString(),
         };
         await writeSettings(DATA_DIR, user.id, settings);
-        if (settings.enabled && (await Bun.file(cvPdfPath(user.id)).exists())) startPageContent(user.id);
+        if (settings.enabled && (await Bun.file(cvPdfPath(user.id)).exists())) await updatePage(user.id);
         return Response.json(await pageStatus(user.id, settings));
       }
 
@@ -1375,6 +1461,9 @@ Bun.serve({
         const settings = await readSettings(DATA_DIR, user.id);
         if (!settings?.enabled) return Response.json({ error: "Turn your page on first" }, { status: 400 });
         if (!hasCv) return Response.json({ error: "Upload a CV first" }, { status: 400 });
+        if (!(await mayRun(user.id, "page"))) {
+          return Response.json({ error: limitMessage("page") }, { status: 429 });
+        }
         startPageContent(user.id, true);
         return Response.json(await pageStatus(user.id, settings));
       }
@@ -1523,11 +1612,7 @@ Bun.serve({
     if (!filePath.startsWith(PUBLIC_DIR)) {
       return new Response("Not found", { status: 404 });
     }
-    const file = Bun.file(filePath);
-    if (await file.exists()) {
-      return new Response(file);
-    }
-    return new Response("Not found", { status: 404 });
+    return serveStatic(req, filePath);
   },
 });
 
