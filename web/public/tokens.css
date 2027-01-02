@@ -234,6 +234,7 @@ a:hover { color: var(--accent-hover); }
   position: fixed;
   left: 50%;
   bottom: var(--space-6);
+  width: max-content;
   transform: translateX(-50%);
   z-index: 10;
   display: flex;
@@ -249,6 +250,7 @@ a:hover { color: var(--accent-hover); }
 }
 .toast[hidden] { display: none; }
 .toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast--danger { padding-right: var(--space-4); background: var(--danger-solid); color: var(--on-solid); }
 .toast button {
   flex: none;
   padding: var(--space-1) var(--space-2);

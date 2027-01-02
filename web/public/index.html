@@ -48,7 +48,7 @@
       <a href="#" class="profile-back" data-i18n="profile.back">← Back to jobs</a>
       <h2 id="profileTitle" class="profile-title"><span data-i18n="profile.title">Your profile</span> <span id="userName" class="profile-user"></span></h2>
 
-      <section class="profile-group" id="profileCv">
+      <section class="card profile-group" id="profileCv">
         <h3 data-i18n="profile.cv.title">Your CV</h3>
         <p class="profile-help" data-i18n="profile.cv.help">Upload your CV as a PDF. Claude then gives every job a fit score from 0 to 100 with a one-line reason, and the best matches come first. Nobody else sees your CV.</p>
         <div id="cvSection" class="cv-section" hidden>
@@ -75,13 +75,13 @@
         </div>
       </section>
 
-      <section class="profile-group" id="profileAlerts">
+      <section class="card profile-group" id="profileAlerts">
         <h3 data-i18n="profile.alerts.title">New jobs for you</h3>
         <p class="profile-help" data-i18n="profile.alerts.help">When new jobs fit your CV well, get them by email or in a feed reader. Both need your CV first.</p>
         <div id="digestSection" class="cv-section" hidden>
           <form id="digestForm" class="add-job-form">
             <label for="digestEmail" data-i18n="digest.label">Email me new jobs that fit my CV:</label>
-            <input id="digestEmail" type="email" placeholder="you@example.com" autocomplete="email" required />
+            <input class="input" id="digestEmail" type="email" placeholder="you@example.com" autocomplete="email" required />
             <button type="submit" class="btn btn--primary btn--small" data-i18n="digest.submit">Email me</button>
             <button id="digestStop" type="button" class="btn btn--link btn--danger" data-i18n="digest.stop" hidden>Stop emails</button>
           </form>
@@ -98,14 +98,14 @@
           </label>
           <p id="feedInfo" class="cv-status" hidden></p>
           <div id="feedLinkRow" class="add-job-form" hidden>
-            <input id="feedUrl" type="text" readonly />
+            <input class="input" id="feedUrl" type="text" readonly />
             <button id="feedCopy" type="button" class="btn btn--primary btn--small" data-i18n="feed.copy">Copy link</button>
             <button id="feedRotate" type="button" class="btn btn--link" data-i18n="feed.rotate">New link</button>
           </div>
         </div>
       </section>
 
-      <section class="profile-group" id="profilePage">
+      <section class="card profile-group" id="profilePage">
         <h3 data-i18n="profile.page.title">Your public page</h3>
         <p class="profile-help" data-i18n-html="profile.page.help">A page at <em>your-name</em>.hireme.sk built from your CV, listed under “People open to work” if you want.</p>
         <div id="pageSection" class="cv-section" hidden>
@@ -118,7 +118,7 @@
             <span data-i18n="page.openToWork">I'm open to work (shows an "Open to work" badge on my page)</span>
           </label>
           <form id="pageForm" class="add-job-form">
-            <input id="pageSlug" type="text" placeholder="your-name" data-i18n-ph="page.slug" maxlength="40" autocomplete="off" />
+            <input class="input" id="pageSlug" type="text" placeholder="your-name" data-i18n-ph="page.slug" maxlength="40" autocomplete="off" />
             <span>.hireme.sk</span>
             <button type="submit" class="btn btn--primary btn--small" data-i18n="page.saveAddress">Save address</button>
           </form>
@@ -141,7 +141,7 @@
             <p id="pageEditorInfo" class="cv-status" hidden></p>
           </form>
           <form id="contactForm" class="add-job-form">
-            <input id="contactEmail" type="email" placeholder="Where messages from your page go" data-i18n-ph="contact.email" maxlength="254" autocomplete="email" />
+            <input class="input" id="contactEmail" type="email" placeholder="Where messages from your page go" data-i18n-ph="contact.email" maxlength="254" autocomplete="email" />
             <button type="submit" class="btn btn--primary btn--small" data-i18n="contact.submit">Let people message me</button>
             <button id="contactOff" type="button" class="btn btn--link" data-i18n="contact.turnOff" hidden>Turn off</button>
           </form>
@@ -149,7 +149,7 @@
         </div>
       </section>
 
-      <section class="profile-group" id="profileAnswers">
+      <section class="card profile-group" id="profileAnswers">
         <h3 data-i18n="profile.answers.title">Saved answers</h3>
         <div id="answersSection" class="cv-section" hidden>
           <p class="cv-date" data-i18n="answers.help">Answer common application questions once: your drafts use them, and each tracked job's kit lets you copy them.</p>
@@ -164,25 +164,25 @@
          four modes (login, register, forgot, reset); app.js picks the fields. -->
     <section id="login" class="login" aria-labelledby="loginTitle">
       <a href="#" class="profile-back" data-i18n="profile.back">← Back to jobs</a>
-      <div class="profile-group login-card">
+      <div class="card profile-group login-card">
         <h2 id="loginTitle" class="login-title" data-i18n="login.title.login">Log in</h2>
         <p class="profile-help login-help" data-i18n="login.help.login">Log in to get fit scores for your CV, email alerts and a tracker for your applications.</p>
         <form id="loginForm" class="login-form" novalidate>
           <label class="login-field" data-mode="register">
             <span data-i18n="login.name">Your name</span>
-            <input type="text" name="name" autocomplete="name" maxlength="100" />
+            <input class="input" type="text" name="name" autocomplete="name" maxlength="100" />
           </label>
           <label class="login-field" data-mode="login">
             <span data-i18n="login.identifier">Email or username</span>
-            <input type="text" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" />
+            <input class="input" type="text" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" />
           </label>
           <label class="login-field" data-mode="register forgot">
             <span data-i18n="login.email">Email</span>
-            <input type="email" name="email" autocomplete="email" autocapitalize="none" spellcheck="false" />
+            <input class="input" type="email" name="email" autocomplete="email" autocapitalize="none" spellcheck="false" />
           </label>
           <label class="login-field" data-mode="login register reset">
             <span id="loginPasswordLabel" data-i18n="login.password">Password</span>
-            <input type="password" name="password" autocomplete="current-password" />
+            <input class="input" type="password" name="password" autocomplete="current-password" />
             <small class="login-hint" data-mode="register reset" data-i18n="login.passwordHint">At least 8 characters.</small>
           </label>
           <p id="loginError" class="cv-status cv-status--error" role="alert" hidden></p>
@@ -252,8 +252,8 @@
     <div id="activeTags" class="chip-row"></div>
     <div id="addJobSection" class="cv-section" hidden>
       <form id="addJobForm" class="add-job-form">
-        <input id="addJobLink" type="url" placeholder="Paste a job link…" data-i18n-ph="addJob.link" required />
-        <input id="addJobTitle" type="text" placeholder="Title (optional, auto-detected if left blank)" data-i18n-ph="addJob.title" />
+        <input class="input" id="addJobLink" type="url" placeholder="Paste a job link…" data-i18n-ph="addJob.link" required />
+        <input class="input" id="addJobTitle" type="text" placeholder="Title (optional, auto-detected if left blank)" data-i18n-ph="addJob.title" />
         <button type="submit" class="btn btn--primary btn--small" data-i18n="addJob.submit">Add job</button>
       </form>
       <p id="addJobStatus" class="cv-status" hidden></p>
@@ -283,7 +283,7 @@
 
   <div id="empty" class="empty" role="status" data-i18n="empty.static" hidden>No jobs match your filters.</div>
 
-  <p id="saveStatus" class="save-status" role="alert" hidden></p>
+  <p id="saveStatus" class="toast toast--danger" role="alert" hidden></p>
 
   <script src="/i18n.js"></script>
   <script src="/app.js"></script>

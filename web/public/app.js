@@ -932,6 +932,7 @@ function editorField(field, label, value, kind) {
   const wrap = el("label", kind ? "page-editor-field page-editor-field--wide" : "page-editor-field");
   wrap.append(el("span", "", label));
   const input = document.createElement(kind ? "textarea" : "input");
+  input.className = "input";
   if (!kind) input.type = "text";
   input.value = kind === "lines" ? (value ?? []).join("\n") : (value ?? "");
   if (kind) input.rows = Math.min(10, Math.max(kind === "long" ? 4 : 3, input.value.split("\n").length + 1));
@@ -2824,7 +2825,7 @@ function jobCard(job) {
     statusRow.appendChild(badge);
 
     const statusSelect = document.createElement("select");
-    statusSelect.className = "app-status-select";
+    statusSelect.className = "input app-status-select";
     for (const s of VALID_STATUSES) {
       const opt = document.createElement("option");
       opt.value = s;
@@ -2847,7 +2848,7 @@ function jobCard(job) {
     panel.appendChild(notesLabel);
 
     const notesArea = document.createElement("textarea");
-    notesArea.className = "app-textarea";
+    notesArea.className = "input app-textarea";
     notesArea.rows = 3;
     notesArea.value = appData.notes || "";
     notesArea.placeholder = "Add notes about this application…";
@@ -2862,7 +2863,7 @@ function jobCard(job) {
     panel.appendChild(letterLabel);
 
     const letterArea = document.createElement("textarea");
-    letterArea.className = "app-textarea app-textarea--letter";
+    letterArea.className = "input app-textarea app-textarea--letter";
     letterArea.rows = 8;
     letterArea.value = appData.motivationLetter || "";
     letterArea.placeholder = "Draft your motivation letter…";

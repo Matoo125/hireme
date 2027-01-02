@@ -134,7 +134,7 @@ select:focus {
   background: transparent;
   border: 1px solid var(--muted);
   color: var(--muted);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   cursor: default;
 }
 
@@ -315,7 +315,7 @@ main {
   display: inline-block;
   min-width: 2.1em;
   padding: 0 0.35em;
-  border-radius: 0.6em;
+  border-radius: var(--radius-pill);
   text-align: center;
   font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
@@ -347,23 +347,14 @@ main {
 /* A tracked job the boards took down. */
 .job-delisted {
   margin: 0.35rem 0 0;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   font-style: italic;
   opacity: 0.75;
 }
 
-.save-status {
-  position: fixed;
-  inset: auto 1rem 1rem;
-  z-index: 100;
-  max-width: 32rem;
-  margin: 0 auto;
-  padding: 0.6rem 0.9rem;
-  border-radius: 6px;
-  background: var(--danger-solid);
-  color: #fff;
-  font-size: 0.85rem;
-}
+/* Applications that couldn't be saved (a .toast); the undo toast moves above it. */
+#saveStatus { max-width: min(32rem, calc(100vw - 2 * var(--space-4))); }
+body:has(#saveStatus:not([hidden])) #undoToast { bottom: 8rem; }
 
 /* "Probably not for you": the fold under the good matches. */
 .low-fit-toggle {
@@ -387,7 +378,7 @@ main {
 .new-badge {
   display: inline-block;
   padding: 0 0.45em;
-  border-radius: 0.6em;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--on-accent);
   font-size: var(--text-2xs);
@@ -419,7 +410,6 @@ main {
     justify-content: space-between;
   }
 }
-
 
 .job-desc-wrap {
   margin-top: 0.6rem;
@@ -482,7 +472,7 @@ main {
   width: 0.7em;
   height: 0.7em;
   border: 1px solid currentColor;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
 }
 
 .chip.detail-toggle.active {
@@ -689,23 +679,12 @@ main {
   color: var(--muted);
 }
 
-.page-editor-field input,
-.page-editor-field textarea {
-  padding: 0.4rem 0.6rem;
-  font: inherit;
-  font-size: var(--text-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--fg);
-  resize: vertical;
-}
-
 .page-editor-note {
   margin: 0 0 0.6rem;
 }
 
 .page-editor-field textarea {
+  resize: vertical;
   field-sizing: content; /* grows with its text where supported; rows elsewhere */
   min-height: 3.5em;
   max-height: 24em;
@@ -765,13 +744,9 @@ main {
   flex: 1 1 200px;
 }
 
-.add-job-form input {
-  padding: 0.4rem 0.6rem;
-  font-size: var(--text-sm);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--fg);
+/* Beside its button: as wide as it needs, not the whole row. */
+.add-job-form .input {
+  width: auto;
 }
 
 .empty {
@@ -860,12 +835,7 @@ main {
 }
 
 .app-status-select {
-  font-size: var(--text-sm);
-  padding: 0.3rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--fg);
+  width: auto;
 }
 
 .app-label {
@@ -877,21 +847,9 @@ main {
 }
 
 .app-textarea {
-  width: 100%;
-  font-family: inherit;
   font-size: var(--text-md);
   line-height: var(--leading);
-  padding: 0.5rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--fg);
   resize: vertical;
-}
-
-.app-textarea:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
 }
 
 .app-textarea--letter {
@@ -1470,12 +1428,10 @@ body.profile-view #profileLink {
   content: "· ";
 }
 
+/* Each group is a .card. */
 .profile-group {
   margin-bottom: var(--space-4);
   padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
   scroll-margin-top: var(--space-4);
 }
 
@@ -1568,7 +1524,7 @@ body.profile-view #profileLink {
   font-size: 0.7em;
   border-color: var(--success-solid);
   background: var(--success-solid);
-  color: #fff;
+  color: var(--on-solid);
 }
 
 .setup-steps li.done > a,
@@ -1717,26 +1673,13 @@ body.login-view #loginBtn {
   flex-direction: column;
   gap: var(--space-1);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: var(--weight-bold);
 }
 
-.login-field input {
-  width: 100%;
-  box-sizing: border-box;
+.login-field .input {
   padding: 0.55rem 0.7rem;
-  font: inherit;
   font-weight: normal;
-  font-size: 1rem; /* under 16px, iPhones zoom in on focus */
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--fg);
-}
-
-.login-field input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-color: var(--accent);
+  font-size: var(--text-base); /* under 16px, iPhones zoom in on focus */
 }
 
 .login-hint {
