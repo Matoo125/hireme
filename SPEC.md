@@ -76,7 +76,7 @@ take the account's as they are), and the search in the URL is restored after the
 Logged-in users (auth via `api.altfresh.sk`, a bearer JWT verified against its JWKS — see §5) get
 server-persisted per-user data under `data/`, one JSON file per user id, created on first
 write: `cv/<id>.json`+`.pdf` (uploaded CV), `preferences/<id>.json` (liked/hidden and visit days, synced up from
-`localStorage`), `applications/<id>.json` (tracked jobs: status, notes, motivation letter), and
+`localStorage`), `applications/<id>.json` (tracked jobs: status, notes, motivation letter, and the job's title, organization and link, so it still shows in the Tracked view once it's delisted), and
 `custom-jobs/<id>.json` (jobs added by link — see below), `fit/<id>.json` (fit scores, below), `pages/<id>.json` (portfolio page settings), `feeds/<id>.json` (job feed token, below), `digests/<id>.json` (email digest, below), `page-content/<id>.json` (the page's text, made from the CV, below) and `cv-advice/<id>.json` (suggestions for the CV, below) and `answers/<id>.json` (saved answers, below). None of this is checked into git or
 touched by the scrape; it's entirely separate from `jobs.csv`.
 
@@ -185,7 +185,7 @@ copy from: Algolia-backed (`eighty_thousand_hours.py`), SSR-embedded JSON
 | GET/POST | `/api/cv/advice` | GET → `{status, error, generatedAt, jobTitles, advice}`; `status` is `no-cv`, `none`, `generating`, `ready` or `stale` (made from an earlier CV); `error` explains the last failed run (or that there were no jobs to compare with). POST starts a run (400 without a CV) and returns the same. Auth required. |
 | GET/PUT | `/api/answers` | GET → `{answers: [{question, answer}], starters}`; PUT `{answers}` saves the list (400 with the reason past the limits). Auth required. |
 | GET/PUT | `/api/preferences` | Liked/hidden id sets, plus `visits: {last, previous}` (dates; dropped if malformed). Auth required. |
-| GET, PUT/DELETE `/:jobId` | `/api/applications` | Tracked-application status/notes/letter per job, and `checked` (the kit's ticked checklist items, ≤ 50 strings of ≤ 300 characters, else 400). Auth required. |
+| GET, PUT/DELETE `/:jobId` | `/api/applications` | Tracked-application status/notes/letter per job, `job: {title, organization_name, link}` (filled in by the server from the listing or, for older entries, `data/history/`), and `checked` (the kit's ticked checklist items, ≤ 50 strings of ≤ 300 characters, else 400). Auth required. |
 | GET | `/api/fit` | 200 `{model, scores: {jobId: {score, reason, scored_at}}}` for this user, 404 if they aren't scored. Auth required. |
 | GET/PUT | `/api/page` | GET → `{enabled, slug, url, status, hasContent, edited, error, generatedAt, editedAt}`; `status` is `off`, `no-cv`, `generating`, `ready`, `pending` (content not yet made from the current CV) or `outdated` (edited, then a new CV uploaded); `error` explains the last failed run. PUT `{enabled, slug?}` turns the page on or off and sets its address: 400 on a bad address or body, 409 if another user holds it. Auth required. |
 | GET/PUT | `/api/page/content` | GET → `{content, edited, generatedAt, editedAt}` (404 before the content is made). PUT `{content}` saves the user's edits and returns the page status: 400 with the reason if `cleanEdit` refuses them, 409 while content is being made. Auth required. |

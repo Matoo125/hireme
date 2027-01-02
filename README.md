@@ -214,7 +214,9 @@ The scrape log prints how many spellings it merged.
 Two listings are then treated as the same job if either:
 
 1. their application links match after stripping query strings/UTM
-   params, scheme, and trailing slashes, or
+   params, scheme, and trailing slashes (on a page where one board lists
+   several jobs, told apart by the query or `#fragment`, like
+   `/careers?ashby_jid=...`, those count too), or
 2. they come from **different** boards and have the same normalized
    organization name and job title (each board often links its own copy:
    an ATS page, the org's careers page, a tracking redirect). Two listings
@@ -224,8 +226,13 @@ Two listings are then treated as the same job if either:
 Matches chain (A~B and B~C make one job). Duplicates are merged into one
 row: empty fields are filled in from whichever source has them, tags are
 unioned, `source` becomes a `;`-joined list of every board the job was
-found on, and the row keeps the first-seen listing's `id`, so likes and
-tracked applications stay attached.
+found on. A listing keeps the `id` it was first given, recorded by link in
+`data/history/ids.json`, so likes and tracked applications stay attached.
+If that file is lost it's rebuilt from the last scrape's jobs.
+
+When a board can't be read, its jobs from the last good scrape
+(`data/boards/`) are used for up to 14 days, and the run is still reported
+as failed (`scrapers/boards.py`).
 
 ## Typed columns and salary numbers
 

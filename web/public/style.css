@@ -344,6 +344,27 @@ main {
   color: var(--danger-fg);
 }
 
+/* A tracked job the boards took down. */
+.job-delisted {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  font-style: italic;
+  opacity: 0.75;
+}
+
+.save-status {
+  position: fixed;
+  inset: auto 1rem 1rem;
+  z-index: 100;
+  max-width: 32rem;
+  margin: 0 auto;
+  padding: 0.6rem 0.9rem;
+  border-radius: 6px;
+  background: var(--danger-solid);
+  color: #fff;
+  font-size: 0.85rem;
+}
+
 /* "Probably not for you": the fold under the good matches. */
 .low-fit-toggle {
   display: block;

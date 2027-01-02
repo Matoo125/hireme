@@ -36,7 +36,8 @@ from scrapers import (
     postings,
     probably_good,
 )
-from scrapers.dedupe import merge_duplicates
+from scrapers.boards import fetch_board
+from scrapers.dedupe import load_ids, merge_duplicates, save_ids
 from scrapers.history import record
 from scrapers.normalize import normalize_jobs
 from scrapers.overrides import OverridesError, finish, load_overrides, save_scraped, write_csv
@@ -73,19 +74,18 @@ def main():
     )
     args = parser.parse_args()
 
+    data_dir = Path(args.scraped).parent
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     all_jobs = []
     problems = []
     for name, fetch in SCRAPERS:
         print(f"Fetching from {name}...")
-        try:
-            jobs = fetch()
-        except Exception as exc:
-            print(f"  failed: {exc}", file=sys.stderr)
-            problems.append(f"{name}: raised {exc!r}")
-            continue
-        print(f"  got {len(jobs)} jobs")
-        if len(jobs) == 0:
-            problems.append(f"{name}: returned 0 jobs")
+        jobs, problem = fetch_board(name, fetch, data_dir / "boards", today)
+        if problem:
+            print(f"  failed: {problem}", file=sys.stderr)
+            problems.append(problem)
+        else:
+            print(f"  got {len(jobs)} jobs")
         all_jobs.extend(jobs)
 
     all_jobs, cleaned = normalize_jobs(all_jobs)
@@ -94,11 +94,13 @@ def main():
         f"({cleaned['tags']} tags left), {cleaned['org_names_changed']} organization names"
     )
     print(f"Total before dedup: {len(all_jobs)}")
-    merged = merge_duplicates(all_jobs)
+    ids_path = data_dir / "history" / "ids.json"
+    ids = load_ids(ids_path, args.scraped, args.output)
+    merged = merge_duplicates(all_jobs, ids)
+    save_ids(ids_path, ids)
     print(f"Total after dedup: {len(merged)}")
 
-    history = Path(args.scraped).parent / "history"
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    history = data_dir / "history"
     try:
         new = record(merged, today, history, args.output)
         print(f"New since earlier scrapes: {new} jobs (snapshot in {history}/{today}.json)")
@@ -108,7 +110,6 @@ def main():
         print(f"  history not recorded: {exc}", file=sys.stderr)
         problems.append(f"history: {exc!r}")
 
-    data_dir = Path(args.scraped).parent
     try:
         fetched, read = postings.fetch_missing(merged, data_dir / "postings", today)
         print(f"Postings fetched: {fetched}, read: {read} (the rest are retried in {postings.RETRY_DAYS} days)")
