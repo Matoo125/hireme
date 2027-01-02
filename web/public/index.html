@@ -111,7 +111,7 @@
         <div id="pageSection" class="cv-section" hidden>
           <label class="cv-page-toggle">
             <input id="pageEnabled" type="checkbox" />
-            <span data-i18n="page.enable">Publish a page built from my CV</span>
+            <span data-i18n="page.enable">Make a public page from my CV (you check it before it's published)</span>
           </label>
           <label class="cv-page-toggle">
             <input id="pageOpenToWork" type="checkbox" />
@@ -123,15 +123,19 @@
             <button type="submit" class="btn btn--primary btn--small" data-i18n="page.saveAddress">Save address</button>
           </form>
           <p id="pageInfo" class="cv-status" hidden></p>
+          <div id="pagePreview" hidden>
+            <iframe id="pagePreviewFrame" class="page-preview" title="Preview of your page" data-i18n-title="page.previewTitle" sandbox></iframe>
+            <button id="pagePublish" type="button" class="btn btn--primary btn--small" data-i18n="page.publish">Publish this page</button>
+          </div>
           <div id="pageActions" class="cv-info page-actions" hidden>
             <button id="pageEditBtn" type="button" class="btn btn--link" data-i18n="page.edit">Edit page</button>
             <button id="pageRemakeBtn" type="button" class="btn btn--link" data-i18n="page.remake">Remake from CV</button>
           </div>
           <form id="pageEditor" class="page-editor" hidden>
-            <p class="cv-status page-editor-note" data-i18n="page.editorNote">Changes go live when you save. Your page shows only what's here: leave out anything you don't want public.</p>
+            <p class="cv-status page-editor-note" data-i18n="page.editorNote">Nothing changes on your public page until you publish. It shows only what's here: leave out anything you don't want public.</p>
             <div id="pageEditorFields"></div>
             <div class="page-editor-buttons">
-              <button type="submit" class="btn btn--primary btn--small" data-i18n="page.save">Save page</button>
+              <button type="submit" class="btn btn--primary btn--small" data-i18n="page.save">Save and preview</button>
               <button id="pageEditCancel" type="button" class="btn btn--link" data-i18n="page.cancel">Cancel</button>
             </div>
             <p id="pageEditorInfo" class="cv-status" hidden></p>

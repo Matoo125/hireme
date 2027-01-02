@@ -373,11 +373,16 @@ it off takes it down (the address stays theirs).
   details (any email address or phone number the model writes anyway is cut
   out), and it runs only when the CV has changed. The server runs it after an
   upload, and after the page is turned on.
+- That content is a draft. The user sees a preview in the web app, and it goes
+  public only when they publish it (a copy in `data/page-published/<id>.json`).
+  Edits and content from a later CV wait the same way, while the version last
+  published stays up. Pages that were live before drafts existed are copied
+  there when the server first starts.
 - The user can edit the page ("Edit page"). Once edited, a new CV no longer
   changes it: the page says the CV is newer, and "Remake from CV"
   (`pages_cv.py --force`) replaces the edits. Remake also helps when the text
   came out wrong. A failed run is shown to the user.
-- Deleting the CV deletes the page's content, and a page is never served
+- Deleting the CV deletes the draft and the published page, and a page is never served
   without its CV.
 - The server answers `<slug>.hireme.sk` with the page, and everything else
   on that host with 404.

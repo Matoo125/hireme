@@ -13,7 +13,7 @@ import { parseRows } from "./lib/csv";
 import { pythonFor } from "./lib/python";
 import { handleV1 } from "./lib/api-v1";
 import {
-  cleanEdit, cvHash, findPage, openToWorkPeople, readContent, renderPeople, searchPeople, readSettings, removeContent, renderNotFound, renderPage,
+  cleanEdit, cvHash, draftId, findPage, openToWorkPeople, publishContent, publishExistingPages, readContent, readPublished, renderPeople, searchPeople, readSettings, removeContent, renderNotFound, renderPage,
   slugFromHost, slugOwner, slugProblem, tlsAllowed, writeContent, writeSettings, type PageOptions, type PageSettings,
 } from "./lib/pages";
 import {
@@ -423,21 +423,24 @@ async function pageStatus(userId: number, settings: PageSettings | null) {
   const pdf = Bun.file(cvPdfPath(userId));
   const content = await readContent(DATA_DIR, userId);
   const current = content && (await pdf.exists()) && content.cv === cvHash(new Uint8Array(await pdf.arrayBuffer()));
-  // "outdated": the user edited the page, then uploaded a new CV; their edits
-  // stay live until they ask for the page to be remade from it.
-  let status: "off" | "no-cv" | "generating" | "ready" | "pending" | "outdated";
+  const published = await readPublished(DATA_DIR, userId);
+  // "review": the draft isn't published. "outdated": the user edited the page,
+  // then uploaded a new CV; their edits stay until they ask for a remake.
+  let status: "off" | "no-cv" | "generating" | "review" | "ready" | "pending" | "outdated";
   if (!settings?.enabled) status = "off";
   else if (!(await pdf.exists())) status = "no-cv";
   else if (pageJobs.has(userId)) status = "generating";
-  else if (current) status = "ready";
-  else if (content?.edited) status = "outdated";
-  else status = "pending";
+  else if (!content || !(current || content.edited)) status = "pending";
+  else if (!published || draftId(content) !== draftId(published)) status = "review";
+  else status = current ? "ready" : "outdated";
   return {
     enabled: settings?.enabled ?? false,
     slug: settings?.slug ?? "",
     openToWork: settings?.openToWork ?? false,
     url: settings?.enabled ? `https://${settings.slug}.${PAGES_DOMAIN}/` : null,
     status,
+    // Whether a published version is up, maybe an older one than the draft.
+    live: status !== "off" && status !== "no-cv" && published !== null,
     // Content to show and edit: there is some, and it's for a CV the user still has.
     hasContent: Boolean(content) && status !== "no-cv",
     edited: content?.edited ?? false,
@@ -817,6 +820,8 @@ async function compressed(req: Request, res: Response): Promise<Response> {
 }
 
 // ── Server ───────────────────────────────────────────────────────────────────
+
+await publishExistingPages(DATA_DIR);
 
 Bun.serve({
   port: PORT,
@@ -1445,7 +1450,7 @@ Bun.serve({
     }
 
     // GET /api/page/content → {content, edited, generatedAt, editedAt}
-    // PUT /api/page/content {content} → save the user's edits
+    // PUT /api/page/content {content} → save the user's edits, as a draft
     // POST /api/page/remake → make the content from the CV again, replacing edits
     if (url.pathname === "/api/page/content" || url.pathname === "/api/page/remake") {
       let user: { id: number; username: string | null };
@@ -1492,6 +1497,41 @@ Bun.serve({
         return Response.json(await pageStatus(user.id, await readSettings(DATA_DIR, user.id)));
       }
       return new Response("Method not allowed", { status: 405 });
+    }
+
+    // GET /api/page/preview → {draft, html}: the draft as it would be published
+    // POST /api/page/publish {draft} → publish it, if it's still the one previewed
+    if (url.pathname === "/api/page/preview" || url.pathname === "/api/page/publish") {
+      let user: { id: number; username: string | null };
+      try {
+        user = await verifyToken(req.headers.get("authorization"));
+      } catch {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      const publishing = url.pathname === "/api/page/publish";
+      if (req.method !== (publishing ? "POST" : "GET")) return new Response("Method not allowed", { status: 405 });
+      const body = publishing ? await req.json().catch(() => null) : null;
+      const settings = await readSettings(DATA_DIR, user.id);
+      const { status } = await pageStatus(user.id, settings);
+      const content = await readContent(DATA_DIR, user.id);
+
+      if (!publishing) {
+        if (!content || status === "no-cv") {
+          return Response.json({ error: "Your page hasn't been made yet" }, { status: 404 });
+        }
+        const contact = await readContact(DATA_DIR, user.id);
+        const html = renderPage(content, settings?.slug ?? "", {
+          openToWork: settings?.openToWork, contact: Boolean(contact?.confirmed && RESEND_API_KEY),
+        });
+        return Response.json({ draft: draftId(content), html }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      if (!content || !["review", "ready", "outdated"].includes(status) || body?.draft !== draftId(content)) {
+        return Response.json({ error: "Your page has changed. Check the preview again." }, { status: 409 });
+      }
+      await publishContent(DATA_DIR, user.id, content);
+      pageErrors.delete(user.id);
+      return Response.json(await pageStatus(user.id, settings));
     }
 
     // ── Job feed: private RSS of new, well-fitting jobs ────────────────────

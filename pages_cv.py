@@ -5,7 +5,8 @@ Make a user's public portfolio page content from their CV, with Claude.
 For each user who has turned their page on (data/pages/<id>.json, enabled) and
 uploaded a CV (data/cv/<id>.pdf), the CV is read into data/page-content/<id>.json:
 the name, a headline, a short summary, skills, experience, education, projects
-and links the CV itself states. The web app serves that as <slug>.hireme.sk.
+and links the CV itself states. That is a draft: the web app shows it to the
+user, and serves it at <slug>.hireme.sk once they publish it.
 Content is remade only when the CV changes, and never over the user's own
 edits (the web app's page editor) unless --force (its "Remake from CV" button).
 
@@ -124,7 +125,7 @@ def make_content(client, cv_pdf):
     """The page's content as a dict matching web/lib/pages.ts PageContent.content."""
     response = client.messages.parse(
         model=MODEL,
-        max_tokens=8000,
+        max_tokens=16000,
         system=SYSTEM,
         output_config={"effort": "low"},
         messages=[{"role": "user", "content": [
