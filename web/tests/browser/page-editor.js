@@ -1,4 +1,4 @@
-// Portfolio page editor: the generated page can be edited, bad links are
+// Portfolio page editor: the generated page is previewed and published, can be edited, bad links are
 // refused, edits survive a new CV (which is then flagged), "Remake from CV"
 // replaces them and reports a failed run, and deleting the CV ends editing.
 const auth = { Authorization: `Bearer ${TOKENS.user}` };
@@ -7,6 +7,9 @@ const upload = (bytes) => fetch("/api/cv?filename=cv.pdf", {
 });
 const info = document.getElementById("pageInfo");
 const actions = document.getElementById("pageActions");
+const preview = document.getElementById("pagePreview");
+const frame = document.getElementById("pagePreviewFrame");
+const publishBtn = document.getElementById("pagePublish");
 const editor = document.getElementById("pageEditor");
 const editorInfo = document.getElementById("pageEditorInfo");
 const field = (name) => editor.querySelector(`.page-editor-basics [data-field="${name}"]`);
@@ -30,10 +33,17 @@ await fetch("/api/page", {
   method: "PUT", headers: { ...auth, "Content-Type": "application/json" },
   body: JSON.stringify({ enabled: true, slug: "jane-editor" }),
 });
-const ready = await until("ready", (s) => s.status === "ready");
-check("page on, content up to date", ready.status === "ready" && ready.hasContent && !ready.edited, JSON.stringify(ready));
+const ready = await until("review", (s) => s.status === "review");
+check("page on, draft waits for review", ready.status === "review" && !ready.live && ready.hasContent && !ready.edited, JSON.stringify(ready));
 await loadPageInfo();
 check("edit and remake offered", actions.hidden === false);
+await wait(400);
+check("the draft is previewed", !preview.hidden && frame.srcdoc.includes("Jane Example")
+  && info.textContent.includes("Nobody else"), info.textContent);
+publishBtn.click();
+await wait(400);
+check("published: live, preview gone", preview.hidden && info.textContent.includes("live at")
+  && (await status()).status === "ready", info.textContent);
 
 document.getElementById("pageEditBtn").click();
 await wait(400);
@@ -56,7 +66,11 @@ newLink.querySelector(".btn--link.btn--danger").click(); // "Remove"
 editor.requestSubmit();
 await wait(400);
 const saved = await content();
-check("saved: editor closes, status says edited", editor.hidden && info.textContent.includes("with your edits"), info.textContent);
+check("saved: editor closes, edits wait for publishing", editor.hidden && !preview.hidden
+  && frame.srcdoc.includes("Senior policy researcher") && info.textContent.includes("aren't public yet"), info.textContent);
+publishBtn.click();
+await wait(400);
+check("edits published", preview.hidden && info.textContent.includes("with your edits"), info.textContent);
 check("saved content has the edit", saved.edited && saved.content.headline === "Senior policy researcher"
   && saved.content.links.length === 1, JSON.stringify(saved).slice(0, 200));
 
@@ -79,7 +93,7 @@ await fetch("/api/cv", { method: "DELETE", headers: auth });
 await loadPageInfo();
 await wait(300);
 check("CV deleted: content gone, no editing", (await fetch("/api/page/content", { headers: auth })).status === 404
-  && actions.hidden && editor.hidden);
+  && actions.hidden && editor.hidden && preview.hidden);
 
 await fetch("/api/page", {
   method: "PUT", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ enabled: false }),

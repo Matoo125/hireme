@@ -25,14 +25,16 @@ await fetch("/api/preferences", {
   headers: { ...(await auth()), "Content-Type": "application/json" },
   body: JSON.stringify({ liked: [c.id], hidden: [] }),
 });
-// Logging in: login() remembers the search, the callback brings it back.
+// Logging in: the login page keeps the search, the callback brings it back.
 searchEl.value = "policy";
 render();
-let redirectedTo = null;
-loginRedirect = (url) => { redirectedTo = url; };
+let reloaded = false;
+loginReload = () => { reloaded = true; };
 login();
-check("login redirects", !!redirectedTo);
-history.replaceState(null, "", `/#token=test&user=Tester`);
+await wait(50);
+check("login opens the login page", location.hash === "#login" && document.body.classList.contains("login-view"), location.href);
+finishLogin("test", { name: "Tester" });
+check("signed in, it reloads with the token", reloaded && location.hash.includes("token=test"), location.href);
 handleAuthCallback();
 check("search restored after login", new URL(location.href).searchParams.get("q") === "policy" && !location.hash, location.href);
 cachedJwt = TOKENS.user;

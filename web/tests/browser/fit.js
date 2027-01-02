@@ -61,3 +61,16 @@ check("other sorts don't fold", !toggle() && cardsNow().length === jobs.length);
 localStorage.removeItem("hireme.token");
 logout();
 check("logout: scores cleared, sort reset", fitScores.size === 0 && option.hidden && sortEl.value === "posted_desc");
+
+// Deleting the CV takes its scores off the page too, not only off the server.
+window.confirm = () => true;
+await fetch("/api/cv?filename=cv.pdf", {
+  method: "POST", headers: { Authorization: `Bearer ${TOKENS.user}` }, body: "%PDF-1.4 cv",
+});
+await signIn("user");
+await loadFit();
+check("before deleting: scores loaded", fitScores.size > 0, fitScores.size);
+await deleteCv();
+check("CV deleted: no scores kept, no fit sort", fitScores.size === 0 && fitSortOption.hidden && sortEl.value !== "fit_desc", `${fitScores.size} ${sortEl.value}`);
+await loadFit();
+check("CV deleted: the server has none either", fitScores.size === 0, fitScores.size);

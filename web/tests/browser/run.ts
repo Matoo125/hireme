@@ -23,6 +23,11 @@
 // matching URLs (e.g. /sheet.js). The data is rebuilt before every test, so
 // tests can make corrections without affecting each other. Exits non-zero if
 // any check fails. CHROMIUM picks the browser binary (default: chromium).
+//
+// SHOTS_DIR=<dir> saves a full-page screenshot of where each test leaves the
+// page, as <dir>/<test>.png (SHOTS_WIDTH sets the viewport width, default
+// 1400; under 600 it's treated as a phone). For looking at layouts that need
+// a login, which a plain headless screenshot can't reach.
 
 import { pythonFor } from "../../lib/python";
 import { mkdtemp, readdir, rm, copyFile } from "fs/promises";
@@ -70,7 +75,6 @@ const fixtureIds = (await Bun.file(files.scraped).json()).slice(0, 3).map((j: { 
 const FIT_SCORES = Object.fromEntries(fixtureIds.map((id: string, i: number) => [
   id, { score: [91, 55, 12][i], reason: `Reason ${i}`, scored_at: "2026-10-25" },
 ]));
-await Bun.write(path.join(fitDir, "7.json"), JSON.stringify({ cv: "x", model: "test", scores: FIT_SCORES }));
 
 // CV advice for the plain user, as cv_advice.py would write it for a CV whose
 // bytes are "%PDF-1.4 test cv"; cv-advice.js uploads that CV and checks it shows.
@@ -136,10 +140,12 @@ const PAGE_CONTENT = JSON.stringify({
 });
 
 async function resetData() {
+  await rm(path.join(dir, "data", "applications"), { recursive: true, force: true }); // left by the last test
   await Bun.write(path.join(dir, "data", "page-content", "7.json"), PAGE_CONTENT);
   await Bun.write(DRAFT_PATH, DRAFT);
   await Bun.write(KIT_DRAFT_PATH, KIT_DRAFT);
   await Bun.write(ADVICE_PATH, ADVICE);
+  await Bun.write(path.join(fitDir, "7.json"), JSON.stringify({ cv: "x", model: "test", scores: FIT_SCORES }));
   // A test that stops early can leave its CV behind; every test uploads its own.
   for (const ext of ["pdf", "json"]) await rm(path.join(dir, "data", "cv", `7.${ext}`), { force: true });
   await Bun.write(files.overrides, "# Browser tests.\n");
@@ -272,6 +278,10 @@ try {
 
   await send("Page.enable");
   await send("Network.enable");
+  if (process.env.SHOTS_DIR) {
+    const width = Number(process.env.SHOTS_WIDTH) || 1400;
+    await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+  }
 
   const prelude = `
     const out = [];
@@ -333,6 +343,11 @@ try {
     failed += bad.length;
     console.log(`${bad.length ? "FAIL" : "ok  "} ${name} (${results.length - bad.length}/${results.length})`);
     for (const [, check, detail] of bad) console.log(`       ✗ ${check}${detail ? `: ${detail}` : ""}`);
+    if (process.env.SHOTS_DIR) {
+      await Bun.sleep(300);
+      const { result } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+      await Bun.write(path.join(process.env.SHOTS_DIR, `${name}.png`), Buffer.from(result.data, "base64"));
+    }
   }
   ws.close();
 } catch (err) {

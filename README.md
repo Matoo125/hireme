@@ -214,7 +214,9 @@ The scrape log prints how many spellings it merged.
 Two listings are then treated as the same job if either:
 
 1. their application links match after stripping query strings/UTM
-   params, scheme, and trailing slashes, or
+   params, scheme, and trailing slashes (on a page where one board lists
+   several jobs, told apart by the query or `#fragment`, like
+   `/careers?ashby_jid=...`, those count too), or
 2. they come from **different** boards and have the same normalized
    organization name and job title (each board often links its own copy:
    an ATS page, the org's careers page, a tracking redirect). Two listings
@@ -224,8 +226,13 @@ Two listings are then treated as the same job if either:
 Matches chain (A~B and B~C make one job). Duplicates are merged into one
 row: empty fields are filled in from whichever source has them, tags are
 unioned, `source` becomes a `;`-joined list of every board the job was
-found on, and the row keeps the first-seen listing's `id`, so likes and
-tracked applications stay attached.
+found on. A listing keeps the `id` it was first given, recorded by link in
+`data/history/ids.json`, so likes and tracked applications stay attached.
+If that file is lost it's rebuilt from the last scrape's jobs.
+
+When a board can't be read, its jobs from the last good scrape
+(`data/boards/`) are used for up to 14 days, and the run is still reported
+as failed (`scrapers/boards.py`).
 
 ## Typed columns and salary numbers
 
@@ -305,13 +312,25 @@ them. Everyone else sees no change.
 - What it reads: the job's full posting when it could be fetched (above),
   else the board's summary.
 - Who gets scored: the user ids in `FIT_USER_IDS` (comma-separated) who have
-  uploaded a CV. Your id is the `sub` of your altfresh login.
+  uploaded a CV, or `all`: everyone with a CV, oldest upload first, at most
+  `FIT_MAX_USERS` (default 100) per run; the rest are named in the run's
+  output. Your id is the `sub` of your altfresh login.
+- A new CV is scored right away: uploading one starts `fit_scores.py` for that
+  user from the web server (when it has `ANTHROPIC_API_KEY`; `FIT_ON_UPLOAD=0`
+  turns it off). Scores are saved as they come, and `GET /api/fit` says
+  `scoring: true` meanwhile, so the page fills in and shows progress. One run
+  per user at a time (a lock in `data/fit/`), so this and the daily run can't
+  score the same user twice.
+- If the first request fails with a bad key or no connection, the run stops
+  there instead of failing every job one by one.
 - `scrape_and_sync.sh` runs it after each scrape when `FIT_USER_IDS` is set,
-  with `ANTHROPIC_API_KEY`; both can go in the repo's `.env` on the server:
+  with `ANTHROPIC_API_KEY`. `FIT_USER_IDS` goes in the repo's `.env` on the
+  server; API keys go in the shared `~/keys.env`, which the systemd units load
+  and `scrape_and_sync.sh` falls back to (the repo's `.env` still wins if set):
 
   ```
-  FIT_USER_IDS=7
-  ANTHROPIC_API_KEY=sk-ant-...
+  FIT_USER_IDS=all             # .env (or a list: 2,7)
+  ANTHROPIC_API_KEY=sk-ant-... # ~/keys.env
   ```
 
 - Only jobs without a score are scored (the new ones each day); uploading a new
@@ -354,11 +373,16 @@ it off takes it down (the address stays theirs).
   details (any email address or phone number the model writes anyway is cut
   out), and it runs only when the CV has changed. The server runs it after an
   upload, and after the page is turned on.
+- That content is a draft. The user sees a preview in the web app, and it goes
+  public only when they publish it (a copy in `data/page-published/<id>.json`).
+  Edits and content from a later CV wait the same way, while the version last
+  published stays up. Pages that were live before drafts existed are copied
+  there when the server first starts.
 - The user can edit the page ("Edit page"). Once edited, a new CV no longer
   changes it: the page says the CV is newer, and "Remake from CV"
   (`pages_cv.py --force`) replaces the edits. Remake also helps when the text
   came out wrong. A failed run is shown to the user.
-- Deleting the CV deletes the page's content, and a page is never served
+- Deleting the CV deletes the draft and the published page, and a page is never served
   without its CV.
 - The server answers `<slug>.hireme.sk` with the page, and everything else
   on that host with 404.
@@ -372,7 +396,7 @@ Caddy's on-demand TLS (see `SPEC.md` §6).
 
 A signed-in user can turn on a private RSS link of new jobs that fit their CV
 and add it to any feed reader. It lists jobs first seen in the last 30 days
-that scored 60 or more (`data/fit/<id>.json`, so only users in `FIT_USER_IDS`
+that scored 60 or more (`data/fit/<id>.json`, so only users scored per `FIT_USER_IDS`
 get items), leaving out jobs not open to Europe; at most 50, newest first.
 
 - The link is `https://hireme.sk/feed/<token>.xml` and needs no login: the
@@ -393,12 +417,12 @@ seen since they confirmed, never the same job twice). Nothing else is sent.
   mail scanners following links don't act for anyone. Each digest has a
   one-click `List-Unsubscribe` header too.
 - `scrape_and_sync.sh` runs `web/digest.ts` after fit scoring when
-  `RESEND_API_KEY` is set (environment or `.env`); `bun run digest.ts
+  `RESEND_API_KEY` is set (environment, `.env` or `~/keys.env`); `bun run digest.ts
   --dry-run` (in `web/`) says who would get what without sending.
 
 Setup: verify `hireme.sk` as a sending domain in Resend, then set
-`RESEND_API_KEY` in the repo's `.env` (for the timer) and in the web server's
-environment (for confirmation emails). `DIGEST_FROM` overrides the sender
+`RESEND_API_KEY` in `~/keys.env`, which both the timer and the web server
+(for confirmation emails) load. `DIGEST_FROM` overrides the sender
 (default `Hireme <jobs@hireme.sk>`). Settings are in `data/digests/<id>.json`.
 
 ## Hand corrections

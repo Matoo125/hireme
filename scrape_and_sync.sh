@@ -13,8 +13,9 @@
 # exit status with the run's log, so a failed, hung or missing run alerts
 # by email/push instead of waiting for someone to check systemctl.
 #
-# With FIT_USER_IDS set the same way (and ANTHROPIC_API_KEY), new jobs are
-# then scored against those users' CVs (fit_scores.py), after the jobs lock
+# With FIT_USER_IDS set the same way ("all", or a list of ids; and
+# ANTHROPIC_API_KEY), new jobs are then scored against those users' CVs
+# (fit_scores.py; FIT_MAX_USERS caps "all"), after the jobs lock
 # is released so grid edits aren't held up by it.
 #
 # With RESEND_API_KEY set the same way, confirmed email digests then go out
@@ -22,14 +23,22 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-# NAME's value from a NAME=value line in .env (quotes around it dropped).
+# NAME's value from a NAME=value line in .env, else in the shared key file
+# (KEYS_FILE, default ~/keys.env); quotes around it dropped.
 from_env_file() {
-    sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+    local f v
+    for f in .env "${KEYS_FILE:-$HOME/keys.env}"; do
+        v=$(sed -n "s/^$1=//p" "$f" 2>/dev/null | tail -n 1)
+        [ -n "$v" ] && break
+    done
+    printf '%s\n' "$v" | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 
 HEALTHCHECK_URL=${HEALTHCHECK_URL:-$(from_env_file HEALTHCHECK_URL)}
 FIT_USER_IDS=${FIT_USER_IDS:-$(from_env_file FIT_USER_IDS)}
 export FIT_USER_IDS
+FIT_MAX_USERS=${FIT_MAX_USERS:-$(from_env_file FIT_MAX_USERS)}
+[ -n "$FIT_MAX_USERS" ] && export FIT_MAX_USERS
 # Exported only when set: an empty ANTHROPIC_API_KEY would hide any other
 # credential the SDK could find.
 ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-$(from_env_file ANTHROPIC_API_KEY)}

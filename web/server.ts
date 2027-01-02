@@ -2,6 +2,8 @@
 // reading the jobs CSV produced by scrape_80000hours_jobs.py.
 
 import { writeFileAtomic } from "./lib/write-file";
+import { historyJobs, jobInfo, readJson, withFile, writeJson, type JobInfo } from "./lib/user-data";
+import { limitMessage, useOne, type Kind } from "./lib/usage";
 import { STARTER_QUESTIONS, answersHash, cleanAnswers, readAnswers, writeAnswers, type SavedAnswer } from "./lib/answers";
 import path from "path";
 import { mkdir, rm, stat, unlink } from "fs/promises";
@@ -11,7 +13,7 @@ import { parseRows } from "./lib/csv";
 import { pythonFor } from "./lib/python";
 import { handleV1 } from "./lib/api-v1";
 import {
-  cleanEdit, cvHash, findPage, openToWorkPeople, readContent, renderPeople, searchPeople, readSettings, removeContent, renderNotFound, renderPage,
+  cleanEdit, cvHash, draftId, findPage, openToWorkPeople, publishContent, publishExistingPages, readContent, readPublished, renderPeople, searchPeople, readSettings, removeContent, renderNotFound, renderPage,
   slugFromHost, slugOwner, slugProblem, tlsAllowed, writeContent, writeSettings, type PageOptions, type PageSettings,
 } from "./lib/pages";
 import {
@@ -36,6 +38,8 @@ const CV_DIR = path.join(DATA_DIR, "cv");
 const PREFS_DIR = path.join(DATA_DIR, "preferences");
 const APPS_DIR = path.join(DATA_DIR, "applications");
 const CUSTOM_JOBS_DIR = path.join(DATA_DIR, "custom-jobs");
+// The scrape's daily snapshots (scrapers/history.py); read-only here.
+const HISTORY_DIR = path.join(DATA_DIR, "history");
 // Written by fit_scores.py after each scrape; read-only here.
 const FIT_DIR = process.env.FIT_DIR ?? path.join(DATA_DIR, "fit");
 // Portfolio pages are served at <slug>.<PAGES_DOMAIN> (lib/pages.ts).
@@ -186,6 +190,59 @@ async function readCvMeta(userId: number): Promise<CvMeta | null> {
   const file = Bun.file(cvMetaPath(userId));
   if (!(await file.exists())) return null;
   return file.json();
+}
+
+/** Whether a run that calls Claude may start for this user; counts it. Admins have no limit. */
+async function mayRun(userId: number, kind: Kind): Promise<boolean> {
+  return ADMIN_USER_IDS.has(userId) || useOne(DATA_DIR, userId, kind);
+}
+
+// ── Fit scores on upload ─────────────────────────────────────────────────────
+
+// A new CV is scored right away (fit_scores.py, every listed job; it saves as
+// it goes, so scores show up while it runs) instead of waiting for the daily
+// update. fit_scores.py itself keeps one run per user at a time. It writes to
+// DATA_DIR/fit, which is FIT_DIR unless FIT_DIR is set elsewhere (tests).
+// Off without an Anthropic key, or with FIT_ON_UPLOAD=0.
+const FIT_ON_UPLOAD = Boolean(process.env.ANTHROPIC_API_KEY) && process.env.FIT_ON_UPLOAD !== "0";
+const fitRuns = new Set<number>();
+const fitRerun = new Set<number>(); // a new CV came during the run, which then stops
+
+/** Score a just uploaded CV now, unless it's scored already or the user is over
+ *  today's limit: then the daily update does it, and this returns false. */
+async function scoreNewCv(userId: number, pdf: Uint8Array): Promise<boolean> {
+  if (!FIT_ON_UPLOAD) return true;
+  const saved = await readJson<{ cv?: string }>(path.join(FIT_DIR, `${userId}.json`), {});
+  if (saved.cv !== cvHash(pdf) && !(await mayRun(userId, "fit"))) return false;
+  startFit(userId);
+  return true;
+}
+
+function startFit(userId: number): void {
+  if (fitRuns.has(userId)) {
+    fitRerun.add(userId);
+    return;
+  }
+  fitRuns.add(userId);
+  const finish = () => {
+    fitRuns.delete(userId);
+    if (fitRerun.delete(userId)) startFit(userId);
+  };
+  try {
+    const proc = Bun.spawn(
+      [PYTHON, "fit_scores.py", "--users", String(userId), "--jobs", CSV_PATH, "--data", DATA_DIR],
+      { cwd: REPO_DIR, stdout: "ignore", stderr: "pipe" }
+    );
+    Promise.all([new Response(proc.stderr).text(), proc.exited])
+      .then(([stderr, code]) => {
+        // Jobs that failed stay unscored; the daily update retries them.
+        if (code !== 0) console.error(`Fit scores for user ${userId} had failures: ${stderr.trim().split("\n").at(-1)}`);
+      })
+      .finally(finish);
+  } catch (exc) {
+    console.error(`Fit scores for user ${userId} could not start: ${exc}`);
+    finish();
+  }
 }
 
 // ── CV advice ────────────────────────────────────────────────────────────────
@@ -350,25 +407,40 @@ function startPageContent(userId: number, force = false): void {
   }
 }
 
+/** Make the page after it's turned on or a new CV comes, if that needs a run and the user has one left today. */
+async function updatePage(userId: number): Promise<void> {
+  const content = await readContent(DATA_DIR, userId);
+  const pdf = new Uint8Array(await Bun.file(cvPdfPath(userId)).arrayBuffer());
+  const needsRun = !content?.edited && content?.cv !== cvHash(pdf);
+  if (needsRun && !pageJobs.has(userId) && !(await mayRun(userId, "page"))) {
+    pageErrors.set(userId, limitMessage("page"));
+    return;
+  }
+  startPageContent(userId);
+}
+
 async function pageStatus(userId: number, settings: PageSettings | null) {
   const pdf = Bun.file(cvPdfPath(userId));
   const content = await readContent(DATA_DIR, userId);
   const current = content && (await pdf.exists()) && content.cv === cvHash(new Uint8Array(await pdf.arrayBuffer()));
-  // "outdated": the user edited the page, then uploaded a new CV; their edits
-  // stay live until they ask for the page to be remade from it.
-  let status: "off" | "no-cv" | "generating" | "ready" | "pending" | "outdated";
+  const published = await readPublished(DATA_DIR, userId);
+  // "review": the draft isn't published. "outdated": the user edited the page,
+  // then uploaded a new CV; their edits stay until they ask for a remake.
+  let status: "off" | "no-cv" | "generating" | "review" | "ready" | "pending" | "outdated";
   if (!settings?.enabled) status = "off";
   else if (!(await pdf.exists())) status = "no-cv";
   else if (pageJobs.has(userId)) status = "generating";
-  else if (current) status = "ready";
-  else if (content?.edited) status = "outdated";
-  else status = "pending";
+  else if (!content || !(current || content.edited)) status = "pending";
+  else if (!published || draftId(content) !== draftId(published)) status = "review";
+  else status = current ? "ready" : "outdated";
   return {
     enabled: settings?.enabled ?? false,
     slug: settings?.slug ?? "",
     openToWork: settings?.openToWork ?? false,
     url: settings?.enabled ? `https://${settings.slug}.${PAGES_DOMAIN}/` : null,
     status,
+    // Whether a published version is up, maybe an older one than the draft.
+    live: status !== "off" && status !== "no-cv" && published !== null,
     // Content to show and edit: there is some, and it's for a CV the user still has.
     hasContent: Boolean(content) && status !== "no-cv",
     edited: content?.edited ?? false,
@@ -383,7 +455,8 @@ const PAGE_HEADERS = {
   // A page is text and inline styles only: nothing from elsewhere runs or loads.
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
-  "Cache-Control": "public, max-age=300",
+  // Turning a page off or editing it has to show right away.
+  "Cache-Control": "no-cache",
 };
 
 // ── Job feeds ────────────────────────────────────────────────────────────────
@@ -589,22 +662,26 @@ function customJobsPath(userId: number): string {
 }
 
 async function readCustomJobs(userId: number): Promise<CustomJob[]> {
-  const file = Bun.file(customJobsPath(userId));
-  if (!(await file.exists())) return [];
-  return file.json();
+  return readJson(customJobsPath(userId), []);
 }
 
-async function writeCustomJobs(userId: number, jobs: CustomJob[]): Promise<void> {
-  await mkdir(CUSTOM_JOBS_DIR, { recursive: true });
-  await writeFileAtomic(customJobsPath(userId), JSON.stringify(jobs));
+/** What `jobId` is, if it's listed now or the user added it. */
+async function findJobInfo(userId: number, jobId: string): Promise<JobInfo | null> {
+  const { rows } = await loadJobs().catch(() => ({ rows: [] as Record<string, string>[] }));
+  return jobInfo(rows.find((r) => r.id === jobId) ?? (await readCustomJobs(userId)).find((j) => j.id === jobId));
 }
 
-// Strips query/UTM params and a trailing slash, mirroring scrapers/dedupe.py's
-// link normalization, so re-adding the same posting (with a different
-// tracking suffix) resolves to the same stable id instead of a duplicate row.
+// Strips tracking params and a trailing slash, so re-adding the same posting
+// (with a different tracking suffix) finds the one already added. The rest of
+// the query and the #fragment stay: careers pages name the job there
+// (/careers?ashby_jid=..., /careers#role-cook). Keep the list in step with
+// TRACKING_RE in scrapers/dedupe.py.
+const TRACKING_PARAM = /^(utm_.*|_ga|_gl|gclid|fbclid|mc_[ce]id|ref|referrer|referral-source|source|src|int_campaign|rcm|usp|embed|lang|language)$/i;
 function normalizeLink(link: string): string {
   const url = new URL(link);
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+  const kept = [...url.searchParams].filter(([name]) => !TRACKING_PARAM.test(name)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const query = kept.length ? `?${new URLSearchParams(kept)}` : "";
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "") + query + (url.hash === "#" ? "" : url.hash);
 }
 
 function customJobId(normalizedLink: string): string {
@@ -711,7 +788,40 @@ function serveAsset(req: Request, asset: Asset): Response {
   return new Response(asset.body, { headers });
 }
 
+// The page's own files, compressed once per change of the file.
+const staticAssets = new Map<string, { version: string; asset: Asset }>();
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript)|image\/svg)/;
+
+async function serveStatic(req: Request, filePath: string): Promise<Response> {
+  const file = Bun.file(filePath);
+  if (!(await file.exists())) return new Response("Not found", { status: 404 });
+  if (!COMPRESSIBLE.test(file.type)) return new Response(file);
+  const info = await stat(filePath);
+  const version = `${info.mtimeMs}-${info.size}`;
+  let cached = staticAssets.get(filePath);
+  if (cached?.version !== version) {
+    cached = { version, asset: toAsset(new Uint8Array(await file.arrayBuffer()), file.type) };
+    staticAssets.set(filePath, cached);
+  }
+  return serveAsset(req, cached.asset);
+}
+
+let jobsAsset: { version: string; asset: Asset } | null = null;
+
+/** A JSON response compressed, if the client takes that and it's big enough to matter. */
+async function compressed(req: Request, res: Response): Promise<Response> {
+  res.headers.set("Vary", "Accept-Encoding");
+  if (!/\bgzip\b/.test(req.headers.get("accept-encoding") ?? "")) return res;
+  const body = new Uint8Array(await res.arrayBuffer());
+  if (body.byteLength < 1024) return new Response(body, res);
+  const headers = new Headers(res.headers);
+  headers.set("Content-Encoding", "gzip");
+  return new Response(Bun.gzipSync(body), { status: res.status, headers });
+}
+
 // ── Server ───────────────────────────────────────────────────────────────────
+
+await publishExistingPages(DATA_DIR);
 
 Bun.serve({
   port: PORT,
@@ -783,8 +893,11 @@ Bun.serve({
     // ── Jobs API ───────────────────────────────────────────────────────────
     if (url.pathname === "/api/jobs") {
       try {
-        const { rows } = await loadJobs();
-        return Response.json(rows);
+        const { version, rows } = await loadJobs();
+        if (jobsAsset?.version !== version) {
+          jobsAsset = { version, asset: toAsset(new TextEncoder().encode(JSON.stringify(rows)), "application/json;charset=utf-8") };
+        }
+        return serveAsset(req, jobsAsset.asset);
       } catch (err) {
         return Response.json(
           { error: `Could not read ${CSV_PATH}: ${err}` },
@@ -834,7 +947,7 @@ Bun.serve({
       if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
       const res = handleV1(url, { rows: jobs.rows, scrapedAt: await scrapedAt() });
       for (const [key, value] of Object.entries(res.ok ? headers : API_CORS)) res.headers.set(key, value);
-      return res;
+      return compressed(req, res);
     }
 
     // ── Admin: hand corrections ────────────────────────────────────────────
@@ -903,12 +1016,16 @@ Bun.serve({
           return Response.json({ error: "Only PDF files are accepted" }, { status: 400 });
         }
 
-        const body = await req.arrayBuffer();
+        const body = new Uint8Array(await req.arrayBuffer());
         if (body.byteLength === 0) {
           return Response.json({ error: "Empty body" }, { status: 400 });
         }
         if (body.byteLength > MAX_CV_SIZE) {
           return Response.json({ error: "File too large (max 10 MB)" }, { status: 413 });
+        }
+        // Some PDFs have a few bytes before the header; readers allow 1 kB.
+        if (!Buffer.from(body.subarray(0, 1024)).includes("%PDF-")) {
+          return Response.json({ error: "This file isn't a PDF. Export your CV as PDF and upload that." }, { status: 400 });
         }
 
         await mkdir(CV_DIR, { recursive: true });
@@ -919,8 +1036,9 @@ Bun.serve({
           uploadedAt: new Date().toISOString(),
         };
         await writeFileAtomic(cvMetaPath(user.id), JSON.stringify(meta));
-        if ((await readSettings(DATA_DIR, user.id))?.enabled) startPageContent(user.id);
-        return Response.json(meta);
+        if ((await readSettings(DATA_DIR, user.id))?.enabled) await updatePage(user.id);
+        const scoringNow = await scoreNewCv(user.id, body);
+        return Response.json({ ...meta, scoringNow });
       }
 
       // GET /api/cv/file — download
@@ -955,6 +1073,9 @@ Bun.serve({
         try { await unlink(path.join(ADVICE_DIR, `${user.id}.json`)); } catch {}
         // And the application drafts.
         await rm(path.join(DRAFTS_DIR, String(user.id)), { recursive: true, force: true });
+        // And the fit scores, whose reasons describe the person. A run still
+        // going sees that the CV is gone and saves nothing.
+        try { await unlink(path.join(FIT_DIR, `${user.id}.json`)); } catch {}
         return Response.json({ ok: true });
       }
 
@@ -974,6 +1095,9 @@ Bun.serve({
       if (req.method === "POST") {
         if (!(await Bun.file(cvPdfPath(user.id)).exists())) {
           return Response.json({ error: "Upload a CV first" }, { status: 400 });
+        }
+        if (!adviceJobs.has(user.id) && !(await mayRun(user.id, "advice"))) {
+          return Response.json({ error: limitMessage("advice") }, { status: 429 });
         }
         startAdvice(user.id);
         return Response.json(await adviceStatus(user.id));
@@ -1034,7 +1158,7 @@ Bun.serve({
         const visits = { last: date(body.visits?.last), previous: date(body.visits?.previous) };
         const data = { liked, hidden, ...(visits.last ? { visits } : {}) };
         await mkdir(PREFS_DIR, { recursive: true });
-        await writeFileAtomic(prefsPath(user.id), JSON.stringify(data));
+        await withFile(prefsPath(user.id), () => writeJson(prefsPath(user.id), data));
         return Response.json(data);
       }
 
@@ -1077,7 +1201,13 @@ Bun.serve({
           if (running && running !== draftFor) {
             return Response.json({ error: "Another draft is being written; try again in a minute" }, { status: 409 });
           }
-          if (!running) startDraft(user.id, draftFor);
+          if (!running) {
+            if (!(await mayRun(user.id, "draft"))) {
+              return Response.json({ error: limitMessage("draft") }, { status: 429 });
+            }
+            // Another request may have started one meanwhile.
+            if (!draftJobs.has(user.id)) startDraft(user.id, draftFor);
+          }
           return Response.json(await draftStatus(user.id, draftFor));
         }
         return new Response("Method not allowed", { status: 405 });
@@ -1087,16 +1217,29 @@ Bun.serve({
 
       // GET /api/applications
       if (url.pathname === "/api/applications" && req.method === "GET") {
-        const file = Bun.file(appsPath(user.id));
-        if (!(await file.exists())) {
-          return Response.json({ error: "No applications" }, { status: 404 });
-        }
-        return Response.json(await file.json());
+        const file = appsPath(user.id);
+        const apps = await withFile(file, async () => {
+          const apps = await readJson<Record<string, any> | null>(file, null);
+          // Saved before applications kept what job they're for: fill it in.
+          const missing = Object.keys(apps ?? {}).filter((id) => !apps![id].job);
+          let found = false;
+          for (const id of missing) {
+            const job = (await findJobInfo(user.id, id)) ?? (await historyJobs(HISTORY_DIR)).get(id);
+            if (job) { apps![id].job = job; found = true; }
+          }
+          if (found) await writeJson(file, apps);
+          return apps;
+        });
+        if (!apps) return Response.json({ error: "No applications" }, { status: 404 });
+        return Response.json(apps);
       }
 
       // PUT /api/applications/:jobId
       if (jobId && req.method === "PUT") {
-        const body = await req.json();
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body !== "object") {
+          return Response.json({ error: "Expected JSON" }, { status: 400 });
+        }
         if (body.status && !VALID_STATUSES.includes(body.status)) {
           return Response.json({ error: "Invalid status" }, { status: 400 });
         }
@@ -1105,34 +1248,37 @@ Bun.serve({
             && body.checked.every((c: unknown) => typeof c === "string" && c.length <= 300))) {
           return Response.json({ error: "checked must be a list of at most 50 items" }, { status: 400 });
         }
-        await mkdir(APPS_DIR, { recursive: true });
-        const file = Bun.file(appsPath(user.id));
-        const apps: Record<string, any> = (await file.exists())
-          ? await file.json()
-          : {};
-        const existing = apps[jobId];
-        const now = new Date().toISOString();
-        apps[jobId] = {
-          status: body.status ?? existing?.status ?? "interested",
-          notes: body.notes ?? existing?.notes ?? "",
-          motivationLetter:
-            body.motivationLetter ?? existing?.motivationLetter ?? "",
-          checked: body.checked ?? existing?.checked ?? [],
-          createdAt: existing?.createdAt ?? now,
-          updatedAt: now,
-        };
-        await writeFileAtomic(appsPath(user.id), JSON.stringify(apps));
-        return Response.json(apps[jobId]);
+        const file = appsPath(user.id);
+        const saved = await withFile(file, async () => {
+          const apps = await readJson<Record<string, any>>(file, {});
+          const existing = apps[jobId];
+          const now = new Date().toISOString();
+          const job = (await findJobInfo(user.id, jobId)) ?? existing?.job ?? jobInfo(body.job);
+          apps[jobId] = {
+            status: body.status ?? existing?.status ?? "interested",
+            notes: body.notes ?? existing?.notes ?? "",
+            motivationLetter:
+              body.motivationLetter ?? existing?.motivationLetter ?? "",
+            checked: body.checked ?? existing?.checked ?? [],
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            ...(job ? { job } : {}),
+          };
+          await writeJson(file, apps);
+          return apps[jobId];
+        });
+        return Response.json(saved);
       }
 
       // DELETE /api/applications/:jobId
       if (jobId && req.method === "DELETE") {
-        const file = Bun.file(appsPath(user.id));
-        if (await file.exists()) {
-          const apps: Record<string, any> = await file.json();
+        const file = appsPath(user.id);
+        await withFile(file, async () => {
+          const apps = await readJson<Record<string, any>>(file, {});
+          if (!(jobId in apps)) return;
           delete apps[jobId];
-          await writeFileAtomic(appsPath(user.id), JSON.stringify(apps));
-        }
+          await writeJson(file, apps);
+        });
         return Response.json({ ok: true });
       }
 
@@ -1173,9 +1319,10 @@ Bun.serve({
           return Response.json({ error: "Invalid URL" }, { status: 400 });
         }
 
-        const jobs = await readCustomJobs(user.id);
         const id = customJobId(normalized);
-        const existing = jobs.find((j) => j.id === id);
+        // By link too: ids made before the query counted differ from today's.
+        const isSame = (j: CustomJob) => j.id === id || normalizeLink(j.link) === normalized;
+        const existing = (await readCustomJobs(user.id)).find(isSame);
         if (existing) return Response.json(existing);
 
         let title = typeof body.title === "string" ? body.title.trim() : "";
@@ -1205,17 +1352,25 @@ Bun.serve({
           salary_range: "",
           tags: "",
         };
-        jobs.push(job);
-        await writeCustomJobs(user.id, jobs);
-        return Response.json(job, { status: 201 });
+        // Read again: fetching the title took a while, and others may have been added.
+        const file = customJobsPath(user.id);
+        const added = await withFile(file, async () => {
+          const jobs = await readCustomJobs(user.id);
+          const already = jobs.find(isSame);
+          if (!already) await writeJson(file, [...jobs, job]);
+          return already;
+        });
+        return added ? Response.json(added) : Response.json(job, { status: 201 });
       }
 
       // DELETE /api/custom-jobs/:id
       if (req.method === "DELETE") {
         const id = url.pathname.slice("/api/custom-jobs/".length);
-        const jobs = await readCustomJobs(user.id);
-        const next = jobs.filter((j) => j.id !== id);
-        await writeCustomJobs(user.id, next);
+        const file = customJobsPath(user.id);
+        await withFile(file, async () => {
+          const jobs = await readCustomJobs(user.id);
+          await writeJson(file, jobs.filter((j) => j.id !== id));
+        });
         return Response.json({ ok: true });
       }
 
@@ -1223,7 +1378,9 @@ Bun.serve({
     }
 
     // ── Fit scores ─────────────────────────────────────────────────────────
-    // GET /api/fit → {model, scores: {jobId: {score, reason, scored_at}}}
+    // GET /api/fit → {model, scores: {jobId: {score, reason, scored_at}}, scoring}
+    // (scoring: a run started by a CV upload is still going; scores so far
+    // are included, and there may be none yet.)
     if (url.pathname === "/api/fit") {
       let user;
       try {
@@ -1233,9 +1390,13 @@ Bun.serve({
       }
       if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
       const file = Bun.file(path.join(FIT_DIR, `${user.id}.json`));
-      if (!(await file.exists())) return Response.json({ error: "No fit scores" }, { status: 404 });
-      const { model, scores } = await file.json();
-      return Response.json({ model, scores });
+      const scoring = fitRuns.has(user.id);
+      if (!(await file.exists())) {
+        if (scoring) return Response.json({ model: null, scores: {}, scoring });
+        return Response.json({ error: "No fit scores" }, { status: 404 });
+      }
+      const { model, scores, unreadable = false } = await file.json();
+      return Response.json({ model, scores, scoring, unreadable });
     }
 
     // ── Portfolio page settings ────────────────────────────────────────────
@@ -1262,11 +1423,14 @@ Bun.serve({
           return Response.json({ error: "openToWork must be true or false" }, { status: 400 });
         }
         const current = await readSettings(DATA_DIR, user.id);
-        const slug = typeof body.slug === "string" ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
+        // Turning a page off must always work, so it ignores any address sent along.
+        const turningOff = current?.enabled === true && !body.enabled;
+        const slug = typeof body.slug === "string" && !turningOff
+          ? body.slug.trim().toLowerCase() : (current?.slug ?? "");
         if (!slug && body.enabled) {
           return Response.json({ error: "Choose an address for your page" }, { status: 400 });
         }
-        if (slug) {
+        if (slug && !turningOff) {
           const problem = slugProblem(slug);
           if (problem) return Response.json({ error: problem }, { status: 400 });
           const owner = await slugOwner(DATA_DIR, slug);
@@ -1278,7 +1442,7 @@ Bun.serve({
           enabled: body.enabled, slug, openToWork: body.openToWork ?? current?.openToWork ?? false, updatedAt: new Date().toISOString(),
         };
         await writeSettings(DATA_DIR, user.id, settings);
-        if (settings.enabled && (await Bun.file(cvPdfPath(user.id)).exists())) startPageContent(user.id);
+        if (settings.enabled && (await Bun.file(cvPdfPath(user.id)).exists())) await updatePage(user.id);
         return Response.json(await pageStatus(user.id, settings));
       }
 
@@ -1286,7 +1450,7 @@ Bun.serve({
     }
 
     // GET /api/page/content → {content, edited, generatedAt, editedAt}
-    // PUT /api/page/content {content} → save the user's edits
+    // PUT /api/page/content {content} → save the user's edits, as a draft
     // POST /api/page/remake → make the content from the CV again, replacing edits
     if (url.pathname === "/api/page/content" || url.pathname === "/api/page/remake") {
       let user: { id: number; username: string | null };
@@ -1302,6 +1466,9 @@ Bun.serve({
         const settings = await readSettings(DATA_DIR, user.id);
         if (!settings?.enabled) return Response.json({ error: "Turn your page on first" }, { status: 400 });
         if (!hasCv) return Response.json({ error: "Upload a CV first" }, { status: 400 });
+        if (!(await mayRun(user.id, "page"))) {
+          return Response.json({ error: limitMessage("page") }, { status: 429 });
+        }
         startPageContent(user.id, true);
         return Response.json(await pageStatus(user.id, settings));
       }
@@ -1330,6 +1497,41 @@ Bun.serve({
         return Response.json(await pageStatus(user.id, await readSettings(DATA_DIR, user.id)));
       }
       return new Response("Method not allowed", { status: 405 });
+    }
+
+    // GET /api/page/preview → {draft, html}: the draft as it would be published
+    // POST /api/page/publish {draft} → publish it, if it's still the one previewed
+    if (url.pathname === "/api/page/preview" || url.pathname === "/api/page/publish") {
+      let user: { id: number; username: string | null };
+      try {
+        user = await verifyToken(req.headers.get("authorization"));
+      } catch {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      const publishing = url.pathname === "/api/page/publish";
+      if (req.method !== (publishing ? "POST" : "GET")) return new Response("Method not allowed", { status: 405 });
+      const body = publishing ? await req.json().catch(() => null) : null;
+      const settings = await readSettings(DATA_DIR, user.id);
+      const { status } = await pageStatus(user.id, settings);
+      const content = await readContent(DATA_DIR, user.id);
+
+      if (!publishing) {
+        if (!content || status === "no-cv") {
+          return Response.json({ error: "Your page hasn't been made yet" }, { status: 404 });
+        }
+        const contact = await readContact(DATA_DIR, user.id);
+        const html = renderPage(content, settings?.slug ?? "", {
+          openToWork: settings?.openToWork, contact: Boolean(contact?.confirmed && RESEND_API_KEY),
+        });
+        return Response.json({ draft: draftId(content), html }, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      if (!content || !["review", "ready", "outdated"].includes(status) || body?.draft !== draftId(content)) {
+        return Response.json({ error: "Your page has changed. Check the preview again." }, { status: 409 });
+      }
+      await publishContent(DATA_DIR, user.id, content);
+      pageErrors.delete(user.id);
+      return Response.json(await pageStatus(user.id, settings));
     }
 
     // ── Job feed: private RSS of new, well-fitting jobs ────────────────────
@@ -1450,11 +1652,7 @@ Bun.serve({
     if (!filePath.startsWith(PUBLIC_DIR)) {
       return new Response("Not found", { status: 404 });
     }
-    const file = Bun.file(filePath);
-    if (await file.exists()) {
-      return new Response(file);
-    }
-    return new Response("Not found", { status: 404 });
+    return serveStatic(req, filePath);
   },
 });
 

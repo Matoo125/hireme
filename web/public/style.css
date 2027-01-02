@@ -20,10 +20,56 @@ h1 {
   font-weight: var(--weight-bold);
 }
 
-.subtitle {
-  margin: 0 0 1.25rem;
-  color: var(--muted);
+/* ── Intro ─────────────────────────────────────────────────────────────── */
+
+.intro {
+  margin: var(--space-2) 0 1.25rem;
+}
+
+.intro-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+
+.intro-lead {
+  margin: 0.2rem 0 0;
   font-size: var(--text-md);
+}
+
+.intro-how {
+  margin: var(--space-2) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intro-links {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--border-strong);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intro-links p {
+  margin: 0;
+}
+
+.intro-links p + p {
+  margin-top: var(--space-1);
+}
+
+/* Logged in, the list matters more than the pitch: headline and lead stay. */
+body.logged-in .intro-how,
+body.logged-in .intro-links {
+  display: none;
+}
+
+.lang-switch {
+  margin-right: 1rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 .controls {
@@ -144,11 +190,10 @@ main {
 }
 
 .job-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: 0.75rem;
-  flex-wrap: wrap;
 }
 
 .job-top-right {
@@ -224,6 +269,42 @@ main {
   color: inherit;
 }
 
+/* "Full-time · AI safety · Mid level · $90K/yr · Open to Europe · Closes in 5 days" */
+.job-facts {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+/* Items wrap whole: never "Open to" on one line and "Europe" on the next. */
+.job-facts > span {
+  white-space: nowrap;
+}
+
+/* Several job types ("Full-time / Part-time / Internship") may be longer
+   than a phone's card: that one item can wrap. */
+.job-facts > .fact-types {
+  white-space: normal;
+}
+
+.job-facts > span:not(:last-child)::after {
+  content: "·";
+  margin: 0 0.4em;
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.job-facts .fact-good {
+  color: var(--success-fg);
+}
+
+.job-facts .fact-urgent {
+  color: var(--warning-fg);
+  font-weight: var(--weight-medium);
+}
+
 .job-fit {
   margin: 0.35rem 0 0;
   font-size: var(--text-sm);
@@ -261,6 +342,27 @@ main {
   margin: 0.35rem 0 0;
   font-size: var(--text-sm);
   color: var(--danger-fg);
+}
+
+/* A tracked job the boards took down. */
+.job-delisted {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  font-style: italic;
+  opacity: 0.75;
+}
+
+.save-status {
+  position: fixed;
+  inset: auto 1rem 1rem;
+  z-index: 100;
+  max-width: 32rem;
+  margin: 0 auto;
+  padding: 0.6rem 0.9rem;
+  border-radius: 6px;
+  background: var(--danger-solid);
+  color: #fff;
+  font-size: 0.85rem;
 }
 
 /* "Probably not for you": the fold under the good matches. */
@@ -303,12 +405,21 @@ main {
   white-space: nowrap;
 }
 
-.job-salary {
-  display: inline-block;
-  margin-top: 0.6rem;
-  font-size: var(--text-sm);
-  font-weight: 500;
+/* On a phone the title gets the full width; date and actions share a row under it. */
+@media (max-width: 560px) {
+  .job-top {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+  }
+
+  .job-top-right {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
 }
+
 
 .job-desc-wrap {
   margin-top: 0.6rem;
@@ -349,11 +460,86 @@ main {
   font-size: var(--text-xs);
   color: var(--muted);
   align-self: center;
+  min-width: 6.5rem;
+}
+
+/* Level with the first line of chips (same line height and padding). */
+#detailToggles .detail-toggles-label,
+#sourceFilters .detail-toggles-label {
+  align-self: flex-start;
+  line-height: 1.6;
+  padding-block: calc(0.25rem + 1px);
 }
 
 .chip.detail-toggle {
   background: transparent;
   border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.chip.detail-toggle::before {
+  content: "";
+  width: 0.7em;
+  height: 0.7em;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+
+.chip.detail-toggle.active {
+  background: transparent;
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.chip.detail-toggle.active::before {
+  content: "✓";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.65em;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+#sourceFilters {
+  margin-top: 0.5rem;
+}
+
+/* A labelled row: the label in its own column, the chips wrapping beside it. */
+#detailToggles,
+#sourceFilters {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  #detailToggles,
+  #sourceFilters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.3rem;
+  }
+
+  /* One sideways-scrolling line of chips instead of a stack of them. */
+  .chip-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: -1.25rem;
+    padding-inline: 1.25rem;
+  }
+
+  .chip-group .chip {
+    flex: none;
+  }
 }
 
 /* ── Auth controls ──────────────────────────────────────────────────────── */
@@ -373,7 +559,7 @@ main {
 .user-info {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.9rem;
   font-size: var(--text-sm);
   color: var(--fg);
 }
@@ -404,12 +590,19 @@ main {
 
 .cv-upload {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
 
 .cv-upload input[type="file"] {
   font-size: var(--text-sm);
+  max-width: 100%;
+}
+
+.cv-file-label {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cv-status {
@@ -461,6 +654,15 @@ main {
 }
 
 /* ── Page editor ──────────────────────────────────────────────────────── */
+
+.page-preview {
+  display: block;
+  width: 100%;
+  height: 28rem;
+  margin: 0.5rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
 
 .page-actions {
   margin: 0.5rem 0 0;
@@ -736,7 +938,13 @@ main {
 
 .count-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.4rem;
+}
+
+.count {
+  white-space: nowrap;
 }
 
 .count-row {
@@ -1005,9 +1213,12 @@ main {
     flex-basis: 100%;
   }
 
+  /* Each select as wide as its current choice, so none gets cut off. */
   .controls select {
-    flex: 1;
+    flex: 1 1 auto;
+    width: auto;
     min-width: 0;
+    field-sizing: content;
   }
 
   /* On a phone the pinned columns would leave no room to scroll the rest. */
@@ -1023,6 +1234,28 @@ main {
   margin-right: 1rem;
   color: var(--accent);
   font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  /* The link takes its own line under the name rather than squeezing it. */
+  .header-top {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .header-link {
+    order: 3;
+    flex-basis: 100%;
+    margin: 0 0 0.5rem;
+    font-size: var(--text-sm);
+  }
+
+  #detailToggles .detail-toggles-label,
+  #sourceFilters .detail-toggles-label {
+    min-width: 0;
+    padding-block: 0;
+  }
 }
 
 /* ── Application drafts ──────────────────────────────────────────────────── */
@@ -1191,3 +1424,364 @@ article.job.is-selected {
 .kit-check { display: inline-flex; gap: var(--space-2); align-items: baseline; cursor: pointer; }
 .kit-saved { margin-top: var(--space-3); }
 .copy-btn { padding: 0 var(--space-1); }
+
+/* ── Profile page (#profile) ─────────────────────────────────────────────── */
+
+/* The profile replaces the job list; the jobs' own parts step aside. */
+body:not(.profile-view) #profile {
+  display: none;
+}
+
+body.profile-view .intro,
+body.profile-view #setupChecklist,
+body.profile-view .controls,
+body.profile-view #detailToggles,
+body.profile-view #sourceFilters,
+body.profile-view #activeTags,
+body.profile-view #addJobSection,
+body.profile-view .count-row,
+body.profile-view #loginNudge,
+body.profile-view #jobs,
+body.profile-view #sheet,
+body.profile-view #empty,
+body.profile-view #profileLink {
+  display: none !important;
+}
+
+.profile-back {
+  display: inline-block;
+  margin: var(--space-2) 0 var(--space-3);
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+
+.profile-title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-lg);
+}
+
+.profile-user {
+  color: var(--muted);
+  font-weight: normal;
+  font-size: var(--text-md);
+}
+
+.profile-user:not(:empty)::before {
+  content: "· ";
+}
+
+.profile-group {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  scroll-margin-top: var(--space-4);
+}
+
+.profile-group h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+}
+
+.profile-help {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* Sections inside a group lose their own card; the group is the card. */
+.profile-group .cv-section {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.profile-group .cv-section + .cv-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+/* ── Get started checklist ───────────────────────────────────────────────── */
+
+.setup {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.setup-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.setup-title {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.setup-count {
+  margin-left: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+
+.setup-steps {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.setup-steps li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: baseline;
+  padding: 0.2rem 0;
+}
+
+.setup-steps li::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 0.9em;
+  height: 0.9em;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
+}
+
+.setup-steps li.done::before {
+  content: "✓";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7em;
+  border-color: var(--success-solid);
+  background: var(--success-solid);
+  color: #fff;
+}
+
+.setup-steps li.done > a,
+.setup-steps li.done > .setup-label {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.setup-steps a {
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+.setup-label {
+  font-weight: var(--weight-medium);
+}
+
+.setup-note {
+  color: var(--muted);
+}
+
+/* The add-a-job form, opened from "+ Add a job" above the list. */
+#addJobSection {
+  margin: var(--space-3) 0 0;
+}
+
+/* A checkbox with its label, one per line. */
+.cv-page-toggle {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0 0 var(--space-2);
+}
+
+/* Nothing in a profile card may push the page wider than the screen. */
+.profile-group,
+.profile-group .cv-section,
+.profile-group .add-job-form > *,
+.profile-group .answer-head > * {
+  min-width: 0;
+}
+
+.profile-group input[type="checkbox"] {
+  flex: none;
+}
+
+.profile-group input:not([type="checkbox"]),
+.profile-group textarea {
+  max-width: 100%;
+}
+
+.profile-link {
+  color: var(--accent);
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .profile-link {
+    font-size: var(--text-sm);
+  }
+}
+
+@media (max-width: 600px) {
+  /* "People open to work" drops to its own line; the switch keeps right. */
+  .lang-switch {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Two rows: the name and the account on top; "People open to work" and the
+     language switch under them. */
+  .auth-controls {
+    order: 2;
+    margin-left: auto;
+  }
+
+  /* A zero-height item a full row wide: everything after it starts a row. */
+  .header-top::after {
+    content: "";
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .header-top .header-link {
+    order: 4;
+    flex: 1 1 auto;
+    margin: 0 0 0.5rem;
+  }
+
+  .lang-switch {
+    order: 5;
+    margin: 0 0 0.5rem;
+    font-size: var(--text-sm);
+  }
+
+  .user-info {
+    gap: 0.6rem;
+  }
+}
+
+/* ── Login page (#login) ─────────────────────────────────────────────────── */
+
+body:not(.login-view) #login {
+  display: none;
+}
+
+body.login-view .intro,
+body.login-view #setupChecklist,
+body.login-view .controls,
+body.login-view #detailToggles,
+body.login-view #sourceFilters,
+body.login-view #activeTags,
+body.login-view #addJobSection,
+body.login-view .count-row,
+body.login-view #loginNudge,
+body.login-view #jobs,
+body.login-view #sheet,
+body.login-view #empty,
+body.login-view #loginBtn {
+  display: none !important;
+}
+
+.login [hidden] {
+  display: none !important;
+}
+
+.login-card {
+  max-width: 26rem;
+}
+
+.login-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.login-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  font-weight: normal;
+  font-size: 1rem; /* under 16px, iPhones zoom in on focus */
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.login-field input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.login-hint {
+  color: var(--muted);
+  font-weight: normal;
+  font-size: var(--text-sm);
+}
+
+.login-form .cv-status {
+  margin: 0;
+}
+
+.login-notice {
+  color: var(--fg);
+}
+
+.login-submit {
+  align-self: flex-start;
+  min-width: 9rem;
+  justify-content: center;
+  text-align: center;
+}
+
+.login-switch .btn--link {
+  font-size: inherit;
+}
+
+.login-switch {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.login-switch + .login-switch {
+  margin-top: var(--space-1);
+}
+
+.login-footnote {
+  margin: var(--space-4) 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.login-footnote a {
+  color: var(--accent);
+}

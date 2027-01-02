@@ -3,176 +3,276 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hireme</title>
+  <title>Hireme.sk: EA jobs you can take from Slovakia</title>
+  <meta name="description" content="Every remote EA job you can take from Slovakia, ranked by how well it fits your CV. Getting an EA job can be hard. We are here to help." />
+  <meta property="og:title" content="Hireme.sk: EA jobs you can take from Slovakia" />
+  <meta property="og:description" content="Every remote EA job you can take from Slovakia, ranked by how well it fits your CV. Getting an EA job can be hard. We are here to help." />
+  <meta property="og:url" content="https://hireme.sk/" />
+  <meta property="og:type" content="website" />
+  <link rel="alternate" hreflang="en" href="https://hireme.sk/?lang=en" />
+  <link rel="alternate" hreflang="sk" href="https://hireme.sk/?lang=sk" />
   <!-- The notes and letter editor's own styles (bundled by server.ts), before
        ours so style.css can adjust them. -->
   <link rel="stylesheet" href="/editor.css" />
   <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/style.css" />
+  <!-- Umami (self-hosted, cookieless) analytics; data-domains keeps local dev out of the stats. -->
+  <script defer src="https://stats.altfresh.sk/script.js" data-website-id="d04790fb-6a3c-46b5-bf3d-b40fa643aac8" data-domains="hireme.sk"></script>
 </head>
 <body>
   <header>
     <div class="header-top">
       <h1>Hireme.sk</h1>
-      <a href="/people" class="header-link">People open to work</a>
+      <a href="/people" class="header-link" data-i18n="nav.people">People open to work</a>
+      <a id="langSwitch" href="?lang=sk" class="lang-switch" lang="sk" hreflang="sk" data-i18n="lang.switch">Slovensky</a>
       <div id="authControls" class="auth-controls">
-        <button id="loginBtn" class="btn btn--primary" hidden>Login</button>
+        <button id="loginBtn" class="btn btn--primary" data-i18n="nav.login" hidden>Log in</button>
         <span id="userInfo" class="user-info" hidden>
-          <span id="userName"></span>
-          <button id="logoutBtn" class="btn btn--primary btn--small">Logout</button>
+          <a id="profileLink" href="#profile" class="profile-link" data-i18n="nav.profile">Your profile</a>
+          <button id="logoutBtn" class="btn btn--primary btn--small" data-i18n="nav.logout">Log out</button>
         </span>
       </div>
     </div>
-    <p class="subtitle">We highlight impactful opportunities that are relevant for seekers from Slovakia, or anywhere in the world. Switch to the <a href="?layout=table">table view</a> to see everything as a sheet, or download it as CSV. Jobs are sourced from following job boards <a href="">80 000 hours</a>, <a href="">Probably Good</a>, <a href="">CEA Opportunities board</a>, and <a href="">Effective Animal Advocacy</a>. We plan to expand it with support of local opportunities in Slovakia, as well as additional international sources. </p>
+    <section class="intro" aria-labelledby="introTitle">
+      <h2 id="introTitle" class="intro-title" data-i18n="intro.title">Getting an EA job can be hard. We are here to help.</h2>
+      <p class="intro-lead" data-i18n="intro.lead">Every remote EA job you can take from Slovakia, ranked by how well it fits your CV.</p>
+      <p class="intro-how" data-i18n-html="intro.how">Every day we collect jobs from 80,000 Hours, Probably Good, EA Opportunities Board and Animal Advocacy Careers. Log in and upload your CV: Claude scores how well each job fits you, so your best matches come first. You can also see everything as a <a href="?layout=table">table</a> or download it as CSV.</p>
+      <div class="intro-links">
+        <p data-i18n-html="intro.ea">New to effective altruism? It's about finding the best ways to help others and putting them into practice. Start with <a href="https://www.efektivnyaltruizmus.sk/">Efektívny altruizmus Slovensko</a>.</p>
+        <p data-i18n-html="intro.local">Other ways to help in Slovakia: <a href="https://pauseai.sk/">PauseAI Slovensko</a>, volunteers asking for an international pause on training the most powerful AI systems, and <a href="https://projektempatia.sk/">Projekt Empatia</a>, talks and workshops on empathy toward animals in Slovak schools.</p>
+      </div>
+    </section>
 
-    <div id="cvSection" class="cv-section" hidden>
-      <div id="cvInfo" class="cv-info" hidden>
-        <span id="cvFilename"></span>
-        <span id="cvDate" class="cv-date"></span>
-        <a id="cvDownload" class="btn btn--link" href="#">Download</a>
-        <button id="cvDelete" class="btn btn--link btn--danger">Delete</button>
-      </div>
-      <div id="cvUpload" class="cv-upload">
-        <label class="cv-file-label">
-          <input id="cvFile" type="file" accept=".pdf" />
-        </label>
-        <button id="cvUploadBtn" class="btn btn--primary btn--small" disabled>Upload CV</button>
-      </div>
-      <p id="cvStatus" class="cv-status" hidden></p>
-      <div id="cvAdvice" class="cv-advice" hidden>
-        <button id="cvAdviceBtn" class="btn btn--primary btn--small">Suggest improvements</button>
-        <span class="cv-date">Compares your CV with the jobs you liked, track or fit best.</span>
-        <p id="cvAdviceInfo" class="cv-status" hidden></p>
-        <div id="cvAdviceBody" hidden></div>
-      </div>
-    </div>
+    <!-- Logged in only. Shown instead of the job list at #profile. -->
+    <section id="profile" class="profile" aria-labelledby="profileTitle">
+      <a href="#" class="profile-back" data-i18n="profile.back">← Back to jobs</a>
+      <h2 id="profileTitle" class="profile-title"><span data-i18n="profile.title">Your profile</span> <span id="userName" class="profile-user"></span></h2>
 
-    <div id="answersSection" class="cv-section" hidden>
-      <h3 class="answers-title">Saved answers</h3>
-      <p class="cv-date">Answer common application questions once: your drafts use them, and each tracked job's kit lets you copy them.</p>
-      <div id="answersList"></div>
-      <button type="button" class="btn btn--link answers-add">Add a question</button>
-      <p class="answers-status cv-status" role="status" hidden></p>
-    </div>
-
-    <div id="pageSection" class="cv-section" hidden>
-      <label class="cv-page-toggle">
-        <input id="pageEnabled" type="checkbox" />
-        Publish a page built from my CV
-      </label>
-      <label class="cv-page-toggle">
-        <input id="pageOpenToWork" type="checkbox" />
-        I'm open to work (shows an "Open to work" badge on my page)
-      </label>
-      <form id="pageForm" class="add-job-form">
-        <input id="pageSlug" type="text" placeholder="your-name" maxlength="40" autocomplete="off" />
-        <span>.hireme.sk</span>
-        <button type="submit" class="btn btn--primary btn--small">Save address</button>
-      </form>
-      <p id="pageInfo" class="cv-status" hidden></p>
-      <div id="pageActions" class="cv-info page-actions" hidden>
-        <button id="pageEditBtn" type="button" class="btn btn--link">Edit page</button>
-        <button id="pageRemakeBtn" type="button" class="btn btn--link">Remake from CV</button>
-      </div>
-      <form id="pageEditor" class="page-editor" hidden>
-        <p class="cv-status page-editor-note">Changes go live when you save. Your page shows only what's here: leave out anything you don't want public.</p>
-        <div id="pageEditorFields"></div>
-        <div class="page-editor-buttons">
-          <button type="submit" class="btn btn--primary btn--small">Save page</button>
-          <button id="pageEditCancel" type="button" class="btn btn--link">Cancel</button>
+      <section class="profile-group" id="profileCv">
+        <h3 data-i18n="profile.cv.title">Your CV</h3>
+        <p class="profile-help" data-i18n="profile.cv.help">Upload your CV as a PDF. Claude then gives every job a fit score from 0 to 100 with a one-line reason, and the best matches come first. Nobody else sees your CV.</p>
+        <div id="cvSection" class="cv-section" hidden>
+          <div id="cvInfo" class="cv-info" hidden>
+            <span id="cvFilename"></span>
+            <span id="cvDate" class="cv-date"></span>
+            <a id="cvDownload" class="btn btn--link" href="#" data-i18n="cv.download">Download</a>
+            <button id="cvDelete" class="btn btn--link btn--danger" data-i18n="cv.delete">Delete</button>
+          </div>
+          <div id="cvUpload" class="cv-upload">
+            <label class="cv-file-label">
+              <input id="cvFile" type="file" accept=".pdf" />
+            </label>
+            <button id="cvUploadBtn" class="btn btn--primary btn--small" data-i18n="cv.upload" disabled>Upload CV</button>
+          </div>
+          <p id="cvStatus" class="cv-status" hidden></p>
+          <p id="cvFitStatus" class="cv-status" role="status" hidden></p>
+          <div id="cvAdvice" class="cv-advice" hidden>
+            <button id="cvAdviceBtn" class="btn btn--primary btn--small" data-i18n="cv.advice">Suggest improvements</button>
+            <span class="cv-date" data-i18n="cv.adviceHelp">Compares your CV with the jobs you liked, track or fit best.</span>
+            <p id="cvAdviceInfo" class="cv-status" hidden></p>
+            <div id="cvAdviceBody" hidden></div>
+          </div>
         </div>
-        <p id="pageEditorInfo" class="cv-status" hidden></p>
-      </form>
-      <form id="contactForm" class="add-job-form">
-        <input id="contactEmail" type="email" placeholder="Where messages from your page go" maxlength="254" autocomplete="email" />
-        <button type="submit" class="btn btn--primary btn--small">Let people message me</button>
-        <button id="contactOff" type="button" class="btn btn--link" hidden>Turn off</button>
-      </form>
-      <p id="contactInfo" class="cv-status">Visitors can write to you from a form on your page. Your address is never shown.</p>
-    </div>
+      </section>
 
-    <div id="feedSection" class="cv-section" hidden>
-      <label class="cv-page-toggle">
-        <input id="feedEnabled" type="checkbox" />
-        Get new jobs that fit my CV in a feed reader (RSS)
-      </label>
-      <p id="feedInfo" class="cv-status" hidden></p>
-      <div id="feedLinkRow" class="add-job-form" hidden>
-        <input id="feedUrl" type="text" readonly />
-        <button id="feedCopy" type="button" class="btn btn--primary btn--small">Copy link</button>
-        <button id="feedRotate" type="button" class="btn btn--link">New link</button>
+      <section class="profile-group" id="profileAlerts">
+        <h3 data-i18n="profile.alerts.title">New jobs for you</h3>
+        <p class="profile-help" data-i18n="profile.alerts.help">When new jobs fit your CV well, get them by email or in a feed reader. Both need your CV first.</p>
+        <div id="digestSection" class="cv-section" hidden>
+          <form id="digestForm" class="add-job-form">
+            <label for="digestEmail" data-i18n="digest.label">Email me new jobs that fit my CV:</label>
+            <input id="digestEmail" type="email" placeholder="you@example.com" autocomplete="email" required />
+            <button type="submit" class="btn btn--primary btn--small" data-i18n="digest.submit">Email me</button>
+            <button id="digestStop" type="button" class="btn btn--link btn--danger" data-i18n="digest.stop" hidden>Stop emails</button>
+          </form>
+          <p id="digestInfo" class="cv-status" hidden></p>
+          <label id="remindersRow" class="cv-page-toggle" hidden>
+            <input id="digestReminders" type="checkbox" />
+            <span data-i18n="digest.reminders">Also remind me 3 days before a job I liked or track closes, if I haven't applied yet</span>
+          </label>
+        </div>
+        <div id="feedSection" class="cv-section" hidden>
+          <label class="cv-page-toggle">
+            <input id="feedEnabled" type="checkbox" />
+            <span data-i18n="feed.label">Get new jobs that fit my CV in a feed reader (RSS)</span>
+          </label>
+          <p id="feedInfo" class="cv-status" hidden></p>
+          <div id="feedLinkRow" class="add-job-form" hidden>
+            <input id="feedUrl" type="text" readonly />
+            <button id="feedCopy" type="button" class="btn btn--primary btn--small" data-i18n="feed.copy">Copy link</button>
+            <button id="feedRotate" type="button" class="btn btn--link" data-i18n="feed.rotate">New link</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="profile-group" id="profilePage">
+        <h3 data-i18n="profile.page.title">Your public page</h3>
+        <p class="profile-help" data-i18n-html="profile.page.help">A page at <em>your-name</em>.hireme.sk built from your CV, listed under “People open to work” if you want.</p>
+        <div id="pageSection" class="cv-section" hidden>
+          <label class="cv-page-toggle">
+            <input id="pageEnabled" type="checkbox" />
+            <span data-i18n="page.enable">Make a public page from my CV (you check it before it's published)</span>
+          </label>
+          <label class="cv-page-toggle">
+            <input id="pageOpenToWork" type="checkbox" />
+            <span data-i18n="page.openToWork">I'm open to work (shows an "Open to work" badge on my page)</span>
+          </label>
+          <form id="pageForm" class="add-job-form">
+            <input id="pageSlug" type="text" placeholder="your-name" data-i18n-ph="page.slug" maxlength="40" autocomplete="off" />
+            <span>.hireme.sk</span>
+            <button type="submit" class="btn btn--primary btn--small" data-i18n="page.saveAddress">Save address</button>
+          </form>
+          <p id="pageInfo" class="cv-status" hidden></p>
+          <div id="pagePreview" hidden>
+            <iframe id="pagePreviewFrame" class="page-preview" title="Preview of your page" data-i18n-title="page.previewTitle" sandbox></iframe>
+            <button id="pagePublish" type="button" class="btn btn--primary btn--small" data-i18n="page.publish">Publish this page</button>
+          </div>
+          <div id="pageActions" class="cv-info page-actions" hidden>
+            <button id="pageEditBtn" type="button" class="btn btn--link" data-i18n="page.edit">Edit page</button>
+            <button id="pageRemakeBtn" type="button" class="btn btn--link" data-i18n="page.remake">Remake from CV</button>
+          </div>
+          <form id="pageEditor" class="page-editor" hidden>
+            <p class="cv-status page-editor-note" data-i18n="page.editorNote">Nothing changes on your public page until you publish. It shows only what's here: leave out anything you don't want public.</p>
+            <div id="pageEditorFields"></div>
+            <div class="page-editor-buttons">
+              <button type="submit" class="btn btn--primary btn--small" data-i18n="page.save">Save and preview</button>
+              <button id="pageEditCancel" type="button" class="btn btn--link" data-i18n="page.cancel">Cancel</button>
+            </div>
+            <p id="pageEditorInfo" class="cv-status" hidden></p>
+          </form>
+          <form id="contactForm" class="add-job-form">
+            <input id="contactEmail" type="email" placeholder="Where messages from your page go" data-i18n-ph="contact.email" maxlength="254" autocomplete="email" />
+            <button type="submit" class="btn btn--primary btn--small" data-i18n="contact.submit">Let people message me</button>
+            <button id="contactOff" type="button" class="btn btn--link" data-i18n="contact.turnOff" hidden>Turn off</button>
+          </form>
+          <p id="contactInfo" class="cv-status" data-i18n="contact.off">Visitors can write to you from a form on your page. Your address is never shown.</p>
+        </div>
+      </section>
+
+      <section class="profile-group" id="profileAnswers">
+        <h3 data-i18n="profile.answers.title">Saved answers</h3>
+        <div id="answersSection" class="cv-section" hidden>
+          <p class="cv-date" data-i18n="answers.help">Answer common application questions once: your drafts use them, and each tracked job's kit lets you copy them.</p>
+          <div id="answersList"></div>
+          <button type="button" class="btn btn--link answers-add" data-i18n="answers.add">Add a question</button>
+          <p class="answers-status cv-status" role="status" hidden></p>
+        </div>
+      </section>
+    </section>
+
+    <!-- Logged out only. Shown instead of the job list at #login. One form,
+         four modes (login, register, forgot, reset); app.js picks the fields. -->
+    <section id="login" class="login" aria-labelledby="loginTitle">
+      <a href="#" class="profile-back" data-i18n="profile.back">← Back to jobs</a>
+      <div class="profile-group login-card">
+        <h2 id="loginTitle" class="login-title" data-i18n="login.title.login">Log in</h2>
+        <p class="profile-help login-help" data-i18n="login.help.login">Log in to get fit scores for your CV, email alerts and a tracker for your applications.</p>
+        <form id="loginForm" class="login-form" novalidate>
+          <label class="login-field" data-mode="register">
+            <span data-i18n="login.name">Your name</span>
+            <input type="text" name="name" autocomplete="name" maxlength="100" />
+          </label>
+          <label class="login-field" data-mode="login">
+            <span data-i18n="login.identifier">Email or username</span>
+            <input type="text" name="identifier" autocomplete="username" autocapitalize="none" spellcheck="false" />
+          </label>
+          <label class="login-field" data-mode="register forgot">
+            <span data-i18n="login.email">Email</span>
+            <input type="email" name="email" autocomplete="email" autocapitalize="none" spellcheck="false" />
+          </label>
+          <label class="login-field" data-mode="login register reset">
+            <span id="loginPasswordLabel" data-i18n="login.password">Password</span>
+            <input type="password" name="password" autocomplete="current-password" />
+            <small class="login-hint" data-mode="register reset" data-i18n="login.passwordHint">At least 8 characters.</small>
+          </label>
+          <p id="loginError" class="cv-status cv-status--error" role="alert" hidden></p>
+          <p id="loginNotice" class="cv-status login-notice" role="status" hidden></p>
+          <button type="submit" id="loginSubmit" class="btn btn--primary login-submit" data-i18n="login.submit.login">Log in</button>
+        </form>
+        <p class="login-switch" data-mode="login">
+          <button type="button" class="btn btn--link" data-goto="forgot" data-i18n="login.toForgot">Forgot your password?</button>
+        </p>
+        <p class="login-switch" data-mode="login">
+          <span data-i18n="login.newHere">New here?</span>
+          <button type="button" class="btn btn--link" data-goto="register" data-i18n="login.toRegister">Create an account</button>
+        </p>
+        <p class="login-switch" data-mode="register forgot reset">
+          <span data-mode="register" data-i18n="login.haveAccount">Already have an account?</span>
+          <button type="button" class="btn btn--link" data-goto="login" data-i18n="login.toLogin">Log in</button>
+        </p>
+        <p class="login-footnote" data-i18n-html="login.shared">The account is shared with <a href="https://altfresh.sk/">altfresh.sk</a>: if you have one there, log in with it.</p>
       </div>
-    </div>
+    </section>
 
-    <div id="digestSection" class="cv-section" hidden>
-      <form id="digestForm" class="add-job-form">
-        <label for="digestEmail">Email me new jobs that fit my CV:</label>
-        <input id="digestEmail" type="email" placeholder="you@example.com" autocomplete="email" required />
-        <button type="submit" class="btn btn--primary btn--small">Email me</button>
-        <button id="digestStop" type="button" class="btn btn--link btn--danger" hidden>Stop emails</button>
-      </form>
-      <p id="digestInfo" class="cv-status" hidden></p>
-      <label id="remindersRow" class="cv-page-toggle" hidden>
-        <input id="digestReminders" type="checkbox" />
-        Also remind me 3 days before a job I liked or track closes, if I haven't applied yet
-      </label>
-    </div>
-
-    <div id="addJobSection" class="cv-section" hidden>
-      <form id="addJobForm" class="add-job-form">
-        <input id="addJobLink" type="url" placeholder="Paste a job link…" required />
-        <input id="addJobTitle" type="text" placeholder="Title (optional, auto-detected if left blank)" />
-        <button type="submit" class="btn btn--primary btn--small">Add job</button>
-      </form>
-      <p id="addJobStatus" class="cv-status" hidden></p>
-    </div>
+    <!-- Logged in, until every step is done or it's hidden. -->
+    <section id="setupChecklist" class="setup" aria-labelledby="setupTitle" hidden>
+      <div class="setup-head">
+        <h2 id="setupTitle" class="setup-title"><span data-i18n="setup.title">Get started</span> <span id="setupCount" class="setup-count"></span></h2>
+        <button id="setupHide" type="button" class="btn btn--link" data-i18n="setup.hide">Hide</button>
+      </div>
+      <ol class="setup-steps">
+        <li data-step="cv"><a href="#profile" data-target="profileCv" data-i18n="setup.cv">Upload your CV</a> <span class="setup-note">so every job gets a fit score</span></li>
+        <li data-step="alerts"><a href="#profile" data-target="profileAlerts" data-i18n="setup.alerts">Turn on email alerts</a> <span class="setup-note" data-i18n="setup.alertsNote">for new jobs that fit you</span></li>
+        <li data-step="shortlist"><span class="setup-label" data-i18n="setup.shortlist">Like or track a job</span> <span class="setup-note" data-i18n="setup.shortlistNote">with ☆ Like or ○ Track on any card</span></li>
+      </ol>
+    </section>
 
     <div class="controls">
-      <input id="search" type="search" placeholder="Search title, org, tags…" autofocus />
+      <input id="search" type="search" placeholder="Search title, org, tags…" aria-label="Search jobs" data-i18n-ph="search.placeholder" data-i18n-aria="search.label" />
       <select id="sort">
-        <option value="fit_desc" hidden>Best fit for you</option>
-        <option value="posted_desc" selected>Newest first</option>
-        <option value="posted_asc">Oldest first</option>
-        <option value="closing_soon">Closing soon</option>
-        <option value="org">Organization A–Z</option>
+        <option value="fit_desc" data-i18n="sort.fit" hidden>Best fit for you</option>
+        <option value="posted_desc" data-i18n="sort.newest" selected>Newest first</option>
+        <option value="posted_asc" data-i18n="sort.oldest">Oldest first</option>
+        <option value="closing_soon" data-i18n="sort.closing">Closing soon</option>
+        <option value="org" data-i18n="sort.org">Organization A–Z</option>
       </select>
       <select id="view">
-        <option value="all">All jobs</option>
-        <option value="new" hidden>New since your last visit</option>
-        <option value="liked">Liked</option>
-        <option value="hidden">Not relevant</option>
-        <option value="tracked">Tracked</option>
+        <option value="all" data-i18n="view.all">All jobs</option>
+        <option value="new" data-i18n="view.new" hidden>New since last visit</option>
+        <option value="liked" data-i18n="view.liked">Liked</option>
+        <option value="hidden" data-i18n="view.hidden">Not relevant</option>
+        <option value="tracked" data-i18n="view.tracked">Tracked</option>
       </select>
-      <select id="layout" aria-label="Layout">
-        <option value="cards">Cards</option>
-        <option value="table">Table</option>
+      <select id="layout" aria-label="Layout" data-i18n-aria="layout.label">
+        <option value="cards" data-i18n="layout.cards">Cards</option>
+        <option value="table" data-i18n="layout.table">Table</option>
       </select>
     </div>
 
     <div id="detailToggles" class="chip-row">
-      <span class="detail-toggles-label">Show:</span>
-      <button type="button" class="chip detail-toggle" data-detail="sources">Job board tags</button>
-      <button type="button" class="chip detail-toggle" data-detail="salary">Salary</button>
-      <button type="button" class="chip detail-toggle" data-detail="description">Description</button>
-      <button type="button" class="chip detail-toggle" data-detail="tags">Tags</button>
+      <span class="detail-toggles-label" data-i18n="details.label">On cards, show:</span>
+      <span class="chip-group">
+        <button type="button" class="chip detail-toggle" data-detail="sources" data-i18n="details.sources">Job board tags</button>
+        <button type="button" class="chip detail-toggle" data-detail="description" data-i18n="details.description">Description</button>
+        <button type="button" class="chip detail-toggle" data-detail="tags" data-i18n="details.tags">Tags</button>
+      </span>
     </div>
 
     <div id="sourceFilters" class="chip-row"></div>
     <div id="activeTags" class="chip-row"></div>
+    <div id="addJobSection" class="cv-section" hidden>
+      <form id="addJobForm" class="add-job-form">
+        <input id="addJobLink" type="url" placeholder="Paste a job link…" data-i18n-ph="addJob.link" required />
+        <input id="addJobTitle" type="text" placeholder="Title (optional, auto-detected if left blank)" data-i18n-ph="addJob.title" />
+        <button type="submit" class="btn btn--primary btn--small" data-i18n="addJob.submit">Add job</button>
+      </form>
+      <p id="addJobStatus" class="cv-status" hidden></p>
+    </div>
     <div class="count-row">
       <p id="count" class="count"></p>
-      <p id="keyboardHint" class="keyboard-hint">Keys (<kbd>Esc</kbd> leaves search): <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>l</kbd> like · <kbd>h</kbd> hide · <kbd>u</kbd> undo · <kbd>o</kbd> open</p>
+      <p id="keyboardHint" class="keyboard-hint" data-i18n-html="keys.hint">Keys (<kbd>Esc</kbd> leaves search): <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>l</kbd> like · <kbd>h</kbd> hide · <kbd>u</kbd> undo · <kbd>o</kbd> open</p>
       <span class="count-actions">
         <button id="europeToggle" type="button" class="btn btn--small" hidden
-          title="Jobs whose posting requires living or working outside Europe, as Claude read it">Show not open to Europe</button>
+          title="Jobs whose posting requires living or working outside Europe, as Claude read it" data-i18n-title="europe.help">Show not open to Europe</button>
         <span id="trackedLayout" class="segmented" role="group" aria-label="Show tracked jobs as" hidden>
           <button type="button" class="btn btn--small" data-layout="list">List</button>
           <button type="button" class="btn btn--small" data-layout="board">Board</button>
         </span>
         <button id="closedToggle" type="button" class="btn btn--small" hidden
-          title="Jobs whose posting page is gone (checked every few days)">Show closed</button>
+          title="Jobs whose posting page is gone (checked every few days)" data-i18n-title="closed.help">Show closed</button>
         <button id="clearGridFilters" type="button" class="btn btn--small" hidden>Clear column filters</button>
-        <button id="downloadCsv" type="button" class="btn btn--primary btn--small" hidden>Download CSV</button>
+        <button id="addJobToggle" type="button" class="btn btn--small" aria-controls="addJobSection" aria-expanded="false" data-i18n="addJob.toggle" hidden>+ Add a job</button>
+        <button id="downloadCsv" type="button" class="btn btn--primary btn--small" data-i18n="csv.download" hidden>Download CSV</button>
       </span>
     </div>
   </header>
@@ -181,8 +281,11 @@
   <!-- The table layout: every listing as a sheet row (see renderTable in app.js). -->
   <div id="sheet" class="sheet" hidden></div>
 
-  <div id="empty" class="empty" role="status" hidden>No jobs match your filters.</div>
+  <div id="empty" class="empty" role="status" data-i18n="empty.static" hidden>No jobs match your filters.</div>
 
+  <p id="saveStatus" class="save-status" role="alert" hidden></p>
+
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

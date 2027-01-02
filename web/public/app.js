@@ -40,6 +40,26 @@ const RETURN_KEY = "jobBoard.returnTo";
 // browser's likes and hides into the account's instead of replacing them.
 let justLoggedIn = false;
 
+// What this browser holds of the account it was last logged in to, and whose
+// that is. Logging in merges it into the account, so on a shared computer one
+// person's must never be there when the next one logs in: signing out removes
+// it, and so does a login by someone else after a session ran out.
+const OWNER_KEY = "hireme.dataOwner";
+const ACCOUNT_DATA_KEYS = ["jobBoard.applications", "jobBoard.liked", "jobBoard.hidden"];
+
+function forgetAccountData() {
+  for (const key of [...ACCOUNT_DATA_KEYS, OWNER_KEY]) localStorage.removeItem(key);
+}
+
+/** Before the saved likes and applications are read, further down. */
+function checkDataOwner() {
+  const user = getUser();
+  if (!isLoggedIn() || !user) return;
+  const owner = localStorage.getItem(OWNER_KEY);
+  if (owner && owner !== user) forgetAccountData();
+  localStorage.setItem(OWNER_KEY, user);
+}
+
 function handleAuthCallback() {
   const hash = window.location.hash;
   if (!hash.includes("token=")) return;
@@ -60,16 +80,239 @@ function handleAuthCallback() {
   }
 }
 
-// Replaced in tests, which can't follow the redirect.
-let loginRedirect = (url) => { window.location.href = url; };
-
 function login() {
-  try {
-    sessionStorage.setItem(RETURN_KEY, window.location.search);
-  } catch {}
-  loginRedirect(`${AUTH_URL}/?redirect=${encodeURIComponent(window.location.origin)}`);
+  location.hash = "login";
 }
 
+// ── Login page (#login) ──────────────────────────────────────────────────────
+// Hireme's own form, against the shared account server (the same calls as
+// @altfresh/auth-client). The session token comes back in `set-auth-token`.
+
+class AuthError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function authCall(path, body) {
+  let res;
+  try {
+    res = await fetch(`${AUTH_URL}/auth${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new AuthError(0, "NETWORK", t("login.err.network"));
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new AuthError(res.status, data?.code, data?.message || `HTTP ${res.status}`);
+  return { token: res.headers.get("set-auth-token"), data };
+}
+
+const LOGIN_MODES = ["login", "register", "forgot", "reset"];
+let loginMode = "login";
+// From an emailed reset link (/?reset=1&token=…), kept until the new password is sent.
+let resetToken = null;
+let loginModePreset = false;
+
+function loginEl(name) {
+  return document.getElementById("loginForm").elements[name];
+}
+
+function setLoginMessage(kind, text) {
+  const error = document.getElementById("loginError");
+  const notice = document.getElementById("loginNotice");
+  error.hidden = kind !== "error";
+  notice.hidden = kind !== "notice";
+  if (kind === "error") error.textContent = text;
+  if (kind === "notice") notice.textContent = text;
+}
+
+function setLoginMode(mode, { keepMessage = false } = {}) {
+  loginMode = mode;
+  const section = document.getElementById("login");
+  section.dataset.mode = mode;
+  for (const el of section.querySelectorAll("[data-mode]")) {
+    el.hidden = !el.dataset.mode.split(" ").includes(mode);
+  }
+  // Keyed, so a language switch redraws them for this mode.
+  section.querySelector(".login-title").dataset.i18n = `login.title.${mode}`;
+  section.querySelector(".login-help").dataset.i18n = `login.help.${mode}`;
+  document.getElementById("loginSubmit").dataset.i18n = `login.submit.${mode}`;
+  document.getElementById("loginPasswordLabel").dataset.i18n = mode === "reset" ? "login.newPassword" : "login.password";
+  for (const el of section.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+  loginEl("password").autocomplete = mode === "login" ? "current-password" : "new-password";
+  if (!keepMessage) setLoginMessage(null);
+}
+
+function focusLoginField() {
+  const first = [...document.querySelectorAll("#loginForm .login-field")].find((el) => !el.hidden);
+  first?.querySelector("input")?.focus({ preventScroll: true });
+}
+
+// Accounts made here get a username from the email (the shared server wants
+// one, and it's what altfresh.sk logs in with): letters, digits, . _ - only.
+function usernameFromEmail(email, attempt) {
+  let base = email.split("@")[0].toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 24);
+  if (base.length < 3) base = `user${base}`;
+  return attempt ? `${base}${Math.floor(100 + Math.random() * 900)}` : base;
+}
+
+function loginErrorText(err) {
+  if (err.code === "NETWORK") return err.message;
+  if (err.status === 429) return t("login.err.tooMany");
+  if (loginMode === "login" && (err.status === 401 || err.status === 400)) return t("login.err.wrong");
+  if (/EXISTS/i.test(err.code || "")) return t("login.err.exists");
+  if (/PASSWORD_TOO_SHORT/i.test(err.code || "")) return t("login.err.short");
+  if (/INVALID_EMAIL/i.test(err.code || "")) return t("login.err.email");
+  if (loginMode === "reset" && /TOKEN/i.test(err.code || "")) return t("login.err.resetLink");
+  return t("login.err.other", { msg: err.message });
+}
+
+// Signed in: keep the token and reload through the same path the old
+// redirect used, so liked and hidden jobs are merged into the account.
+function finishLogin(token, user) {
+  const name = user?.name || user?.displayUsername || user?.username || "";
+  try {
+    sessionStorage.setItem(RETURN_KEY, location.search);
+  } catch {}
+  history.replaceState(null, "", `${location.pathname}${location.search}#token=${encodeURIComponent(token)}&user=${encodeURIComponent(name)}`);
+  loginReload();
+}
+
+// Replaced in tests, which can't reload.
+let loginReload = () => location.reload();
+
+async function submitLogin() {
+  const value = (name) => loginEl(name).value.trim();
+  const password = loginEl("password").value;
+  const emailOk = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+  if (loginMode === "login") {
+    const id = value("identifier");
+    if (!id || !password) throw new AuthError(0, "LOCAL", t("login.err.missing"));
+    // Usernames may contain "@" (old accounts), so an email that fails is tried as one.
+    let result;
+    try {
+      result = id.includes("@")
+        ? await authCall("/sign-in/email", { email: id, password })
+        : await authCall("/sign-in/username", { username: id, password });
+    } catch (err) {
+      if (!id.includes("@") || err.status !== 401) throw err;
+      result = await authCall("/sign-in/username", { username: id, password });
+    }
+    finishLogin(result.token, result.data?.user);
+  } else if (loginMode === "register") {
+    const name = value("name");
+    const email = value("email");
+    if (!name || !email || !password) throw new AuthError(0, "LOCAL", t("login.err.missing"));
+    if (!emailOk(email)) throw new AuthError(0, "LOCAL", t("login.err.email"));
+    if (password.length < 8) throw new AuthError(0, "LOCAL", t("login.err.short"));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const username = usernameFromEmail(email, attempt);
+        const { token, data } = await authCall("/sign-up/email", {
+          name, email, password, username, callbackURL: `${location.origin}/`,
+        });
+        if (!token) throw new AuthError(0, "NO_TOKEN", "no session token");
+        finishLogin(token, data?.user ?? { name });
+        return;
+      } catch (err) {
+        if (!/USERNAME/i.test(err.code || "") || attempt >= 3) throw err;
+      }
+    }
+  } else if (loginMode === "forgot") {
+    const email = value("email");
+    if (!emailOk(email)) throw new AuthError(0, "LOCAL", t("login.err.email"));
+    await authCall("/request-password-reset", { email, redirectTo: `${location.origin}/?reset=1` });
+    // The same answer whether or not the address has an account.
+    setLoginMode("login");
+    loginEl("identifier").value = email;
+    setLoginMessage("notice", t("login.sent"));
+  } else {
+    if (!resetToken) throw new AuthError(0, "LOCAL", t("login.err.resetLink"));
+    if (password.length < 8) throw new AuthError(0, "LOCAL", t("login.err.short"));
+    await authCall("/reset-password", { token: resetToken, newPassword: password });
+    resetToken = null;
+    loginEl("password").value = "";
+    setLoginMode("login");
+    setLoginMessage("notice", t("login.resetDone"));
+  }
+}
+
+document.getElementById("loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("loginSubmit");
+  if (button.disabled) return;
+  setLoginMessage(null);
+  button.disabled = true;
+  button.textContent = t("login.working");
+  try {
+    await submitLogin();
+  } catch (err) {
+    setLoginMessage("error", err.code === "LOCAL" ? err.message : loginErrorText(err));
+  } finally {
+    button.disabled = false;
+    button.textContent = t(button.dataset.i18n);
+  }
+});
+
+for (const button of document.querySelectorAll("#login [data-goto]")) {
+  button.addEventListener("click", () => {
+    // Carry a typed email across, so it needn't be typed twice.
+    const typed = loginEl("email").value || (loginEl("identifier").value.includes("@") ? loginEl("identifier").value : "");
+    setLoginMode(button.dataset.goto);
+    if (typed && !loginEl("email").value) loginEl("email").value = typed;
+    focusLoginField();
+  });
+}
+
+/** Landing from an emailed reset link: /?reset=1&token=… (or &error=… if it was bad). */
+function handleResetLink() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has("reset")) return;
+  const token = params.get("token");
+  params.delete("reset");
+  params.delete("token");
+  params.delete("error");
+  const search = params.toString();
+  history.replaceState(null, "", `${location.pathname}${search ? `?${search}` : ""}#login`);
+  loginModePreset = true;
+  if (token) {
+    resetToken = token;
+    setLoginMode("reset");
+  } else {
+    setLoginMode("forgot");
+    setLoginMessage("error", t("login.err.resetLink"));
+  }
+}
+
+/** The Logout button: save what's unsaved, then leave nothing of the account here.
+ *  Changes that can't be saved stay under the account's own name until it logs in again. */
+async function signOut() {
+  const button = document.getElementById("logoutBtn");
+  button.disabled = true;
+  try {
+    closeLiveFields();
+    if (Object.keys(loadUnsynced()).length) {
+      await Promise.race([syncApplications(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    }
+  } finally {
+    button.disabled = false;
+  }
+  logout();
+  applications.clear();
+  likedJobs.clear();
+  hiddenJobs.clear();
+  forgetAccountData();
+  jobs = jobs.filter((j) => j.source !== "custom");
+  render();
+}
+
+/** End the session. Also when it ran out, which keeps this browser's copy of the data. */
 function logout() {
   const token = getSessionToken();
   if (token) {
@@ -86,6 +329,8 @@ function logout() {
   if (sortEl.value === "fit_desc") sortEl.value = "posted_desc";
   cachedJwt = null;
   jwtExpiresAt = 0;
+  clearTimeout(syncRetry);
+  document.getElementById("saveStatus").hidden = true;
   updateAuthUI();
 }
 
@@ -99,6 +344,7 @@ function updateAuthUI() {
   const feedSection = document.getElementById("feedSection");
   const digestSection = document.getElementById("digestSection");
 
+  document.body.classList.toggle("logged-in", isLoggedIn());
   if (isLoggedIn()) {
     const nudge = document.getElementById("loginNudge");
     if (nudge) nudge.hidden = true;
@@ -111,7 +357,7 @@ function updateAuthUI() {
     pageSection.hidden = false;
     feedSection.hidden = false;
     digestSection.hidden = false;
-    addJobSection.hidden = false;
+    document.getElementById("addJobToggle").hidden = false;
     loadCvInfo();
     loadPageInfo();
     loadContactInfo();
@@ -127,7 +373,12 @@ function updateAuthUI() {
     feedSection.hidden = true;
     digestSection.hidden = true;
     addJobSection.hidden = true;
+    document.getElementById("addJobToggle").hidden = true;
+    setupState.cv = null;
+    setupState.digest = setupState.feed = false;
   }
+  showRoute();
+  renderSetup();
 }
 
 // ── CV ───────────────────────────────────────────────────────────────────────
@@ -146,13 +397,17 @@ async function loadCvInfo() {
     if (res.status === 404) {
       cvInfo.hidden = true;
       document.getElementById("cvAdvice").hidden = true;
+      setupState.cv = false;
+      renderSetup();
       return;
     }
     if (!res.ok) throw new Error("Failed to load CV info");
     const meta = await res.json();
     cvFilename.textContent = meta.filename;
-    cvDate.textContent = `uploaded ${new Date(meta.uploadedAt).toLocaleDateString()}`;
+    cvDate.textContent = t("cv.uploaded", { date: new Date(meta.uploadedAt).toLocaleDateString(locale()) });
     cvInfo.hidden = false;
+    setupState.cv = true;
+    renderSetup();
     loadAdvice();
   } catch (err) {
     cvInfo.hidden = true;
@@ -169,7 +424,7 @@ async function uploadCv() {
   if (!file) return;
 
   cvStatus.hidden = false;
-  cvStatus.textContent = "Uploading...";
+  cvStatus.textContent = t("cv.uploading");
   cvStatus.className = "cv-status";
 
   try {
@@ -186,11 +441,13 @@ async function uploadCv() {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || "Upload failed");
     }
-    cvStatus.textContent = "CV uploaded.";
+    const { scoringNow = true } = await res.json().catch(() => ({}));
+    cvStatus.textContent = t(scoringNow ? "cv.done" : "cv.doneScoredLater");
     fileInput.value = "";
     document.getElementById("cvUploadBtn").disabled = true;
-    setTimeout(() => { cvStatus.hidden = true; }, 2500);
+    setTimeout(() => { cvStatus.hidden = true; }, scoringNow ? 2500 : 15000);
     await loadCvInfo();
+    loadFit();
     loadPageInfo();
   } catch (err) {
     cvStatus.textContent = err.message;
@@ -221,7 +478,7 @@ async function downloadCv(e) {
 }
 
 async function deleteCv() {
-  if (!confirm("Delete your CV?")) return;
+  if (!confirm(t("cv.confirmDelete"))) return;
   try {
     const jwt = await getJwt();
     const res = await fetch("/api/cv", {
@@ -231,6 +488,12 @@ async function deleteCv() {
     if (!res.ok) throw new Error("Delete failed");
     document.getElementById("cvInfo").hidden = true;
     document.getElementById("cvAdvice").hidden = true;
+    setupState.cv = false;
+    fitScores.clear();
+    fitSortOption.hidden = true;
+    if (sortEl.value === "fit_desc") sortEl.value = "posted_desc";
+    showFitScoring(false, 0);
+    render();
     loadPageInfo();
   } catch (err) {
     alert(err.message);
@@ -272,7 +535,7 @@ async function loadSavedAnswers() {
     setAnswersStatus("");
   } catch {
     savedAnswers = [];
-    setAnswersStatus("Couldn't load your saved answers. Reload the page to try again.");
+    setAnswersStatus(t("answers.loadFailed"));
   }
   renderSavedAnswers();
 }
@@ -315,10 +578,10 @@ async function putSavedAnswers() {
     });
     const data = await res.json();
     status.hidden = res.ok;
-    status.textContent = res.ok ? "" : data.error || "Couldn't save your answers.";
+    status.textContent = res.ok ? "" : data.error || t("answers.saveFailed");
   } catch {
     status.hidden = false;
-    status.textContent = "Couldn't save your answers.";
+    status.textContent = t("answers.saveFailed");
   }
 }
 
@@ -328,27 +591,27 @@ function renderSavedAnswers() {
     const row = el("div", "answer-entry");
     const question = el("input", "input answer-question");
     question.value = entry.question;
-    question.setAttribute("aria-label", "Question");
-    question.placeholder = "Question";
+    question.setAttribute("aria-label", t("answers.question"));
+    question.placeholder = t("answers.question");
     const answer = el("textarea", "input answer-text");
     answer.value = entry.answer;
     answer.rows = 2;
-    answer.setAttribute("aria-label", `Answer: ${entry.question || "new question"}`);
-    answer.placeholder = "Not answered yet";
-    const note = el("span", "answer-note", entry.answer ? "" : "Not answered yet");
+    answer.setAttribute("aria-label", t("answers.answerAria", { q: entry.question || t("answers.newQuestion") }));
+    answer.placeholder = t("answers.notAnswered");
+    const note = el("span", "answer-note", entry.answer ? "" : t("answers.notAnswered"));
     // Either field's change takes both: a question typed but not yet
     // blurred still goes with its answer.
     const changed = () => {
       entry.question = question.value;
       entry.answer = answer.value;
-      note.textContent = answer.value.trim() ? "" : "Not answered yet";
+      note.textContent = answer.value.trim() ? "" : t("answers.notAnswered");
       saveSavedAnswers();
     };
     question.addEventListener("change", changed);
     answer.addEventListener("change", changed);
     const remove = el("button", "btn btn--link btn--danger answer-remove", "×");
     remove.type = "button";
-    remove.setAttribute("aria-label", `Remove ${entry.question || "this question"}`);
+    remove.setAttribute("aria-label", t("answers.remove", { q: entry.question || t("answers.thisQuestion") }));
     remove.addEventListener("click", () => {
       savedAnswers.splice(i, 1);
       renderSavedAnswers();
@@ -384,13 +647,13 @@ function showAdvice(data) {
   if (box.hidden) return;
   const generating = data.status === "generating";
   btn.disabled = generating;
-  btn.textContent = data.advice ? "Suggest again" : "Suggest improvements";
+  btn.textContent = data.advice ? t("cv.adviceAgain") : t("cv.advice");
 
   info.className = data.error ? "cv-status cv-status--error" : "cv-status";
   info.textContent = data.error
-    ?? (generating ? "Reading your CV next to your jobs… this takes up to a minute or two."
-      : data.status === "stale" ? "These suggestions are for your previous CV. Ask again for your current one."
-      : data.generatedAt ? `Suggested ${new Date(data.generatedAt).toLocaleDateString()}.` : "");
+    ?? (generating ? t("cv.adviceGenerating")
+      : data.status === "stale" ? t("cv.adviceStale")
+      : data.generatedAt ? t("cv.adviceDate", { date: new Date(data.generatedAt).toLocaleDateString(locale()) }) : "");
   info.hidden = !info.textContent;
 
   body.replaceChildren();
@@ -399,7 +662,7 @@ function showAdvice(data) {
     const { summary, keep, suggestions } = data.advice;
     body.append(el("p", "cv-advice-summary", summary));
     if (suggestions.length) {
-      body.append(el("h4", "", "What to change"));
+      body.append(el("h4", "", t("cv.adviceChange")));
       const list = el("ol");
       for (const s of suggestions) {
         const item = el("li");
@@ -408,13 +671,13 @@ function showAdvice(data) {
         if (s.where) item.append(" ", el("span", "cv-advice-where", `(${s.where})`));
         item.append(el("p", "", s.change), el("p", "cv-advice-why", s.why));
         const titles = s.job_ids.map((id) => data.jobTitles[id]).filter(Boolean);
-        if (titles.length) item.append(el("div", "cv-advice-jobs", `Helps with: ${titles.join("; ")}`));
+        if (titles.length) item.append(el("div", "cv-advice-jobs", t("cv.adviceHelps", { titles: titles.join("; ") })));
         list.append(item);
       }
       body.append(list);
     }
     if (keep.length) {
-      body.append(el("h4", "", "Keep"));
+      body.append(el("h4", "", t("cv.adviceKeep")));
       const list = el("ul");
       for (const k of keep) list.append(el("li", "", k));
       body.append(list);
@@ -458,12 +721,7 @@ async function requestAdvice() {
 
 // ── Portfolio page ───────────────────────────────────────────────────────────
 
-const PAGE_STATUS_TEXT = {
-  off: "Your page is off. Turn it on to publish one built from your CV.",
-  "no-cv": "Upload a CV first. Your page is made from it.",
-  generating: "Making your page from your CV…",
-  pending: "Your page is being updated…",
-};
+const PAGE_STATUS_KEYS = { off: "page.off", "no-cv": "page.noCv", generating: "page.generating", pending: "page.pending" };
 
 let pagePolls = 0;
 let pageEdited = false;
@@ -488,14 +746,18 @@ function showPage(page) {
   };
   if (page.error && page.status !== "generating") {
     pageInfo.textContent = page.error;
+  } else if (page.status === "review") {
+    pageInfo.textContent = t(page.live ? "page.reviewLive" : "page.review");
   } else if (page.status === "ready") {
-    pageInfo.replaceChildren("Your page is live at ", live(), page.edited ? ", with your edits." : "");
+    pageInfo.replaceChildren(t("page.live"), live(), page.edited ? t("page.liveEdited") : "");
   } else if (page.status === "outdated") {
-    pageInfo.replaceChildren("Your page is live at ", live(),
-      ", with your edits. You've uploaded a new CV since: remake the page to use it (this replaces your edits).");
+    pageInfo.replaceChildren(t("page.live"), live(), t("page.outdated"));
   } else {
-    pageInfo.textContent = PAGE_STATUS_TEXT[page.status] ?? "";
+    pageInfo.textContent = PAGE_STATUS_KEYS[page.status] ? t(PAGE_STATUS_KEYS[page.status]) : "";
   }
+
+  if (page.status === "review") loadPagePreview();
+  else hidePagePreview();
 
   // Edit and remake once there's content; not while it's being made.
   pageEdited = page.edited;
@@ -503,9 +765,9 @@ function showPage(page) {
   document.getElementById("pageActions").hidden = !editable;
   if (!editable) document.getElementById("pageEditor").hidden = true;
 
-  // The page is made in the background: check back until it's ready (about a minute at most).
+  // The page is made in the background: check back until it's done (5 minutes at most).
   if ((page.status === "generating" || page.status === "pending") && !page.error) {
-    if (pagePolls++ < 20) setTimeout(loadPageInfo, 3000);
+    if (pagePolls++ < 100) setTimeout(loadPageInfo, 3000);
   } else {
     pagePolls = 0;
   }
@@ -518,11 +780,58 @@ function showPageError(message) {
   pageInfo.className = "cv-status cv-status--error";
 }
 
-const CONTACT_STATUS_TEXT = {
-  off: "Visitors can write to you from a form on your page. Your address is never shown.",
-  pending: "Check your inbox and confirm the address. The form appears on your page once you do.",
-  on: "Your page has a contact form. Messages are emailed to this address; it's never shown.",
-};
+// Which draft the preview shows. Publishing names it, so a newer one can't go out unseen.
+let previewedDraft = null;
+let previewLoads = 0;
+
+function hidePagePreview() {
+  previewLoads++; // drop one still loading
+  previewedDraft = null;
+  document.getElementById("pagePreview").hidden = true;
+}
+
+async function loadPagePreview() {
+  const load = ++previewLoads;
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/preview", { headers: { Authorization: `Bearer ${jwt}` } });
+    const data = await res.json().catch(() => ({}));
+    if (load !== previewLoads) return;
+    if (!res.ok) throw new Error(data.error || "Couldn't load the preview");
+    if (data.draft !== previewedDraft) document.getElementById("pagePreviewFrame").srcdoc = data.html;
+    previewedDraft = data.draft;
+    document.getElementById("pagePreview").hidden = false;
+  } catch (err) {
+    if (load !== previewLoads) return;
+    hidePagePreview();
+    if (err.message === "Session expired") return logout();
+    showPageError(err.message);
+  }
+}
+
+async function publishPage() {
+  const button = document.getElementById("pagePublish");
+  button.disabled = true;
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/publish", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: previewedDraft }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Publishing failed");
+    showPage(data);
+  } catch (err) {
+    if (err.message === "Session expired") return logout();
+    await loadPageInfo();
+    showPageError(err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const CONTACT_STATUSES = ["off", "pending", "on"];
 
 function showContact(contact, error) {
   const info = document.getElementById("contactInfo");
@@ -530,10 +839,10 @@ function showContact(contact, error) {
   if (contact) {
     if (!email.matches(":focus")) email.value = contact.email;
     document.getElementById("contactOff").hidden = contact.status === "off";
-    if (!contact.available) error = "Messages aren't set up on this server.";
+    if (!contact.available) error = t("contact.unavailable");
   }
   info.className = error ? "cv-status cv-status--error" : "cv-status";
-  info.textContent = error || CONTACT_STATUS_TEXT[contact?.status] || "";
+  info.textContent = error || (CONTACT_STATUSES.includes(contact?.status) ? t(`contact.${contact.status}`) : "");
 }
 
 async function contactRequest(method, body) {
@@ -584,7 +893,8 @@ async function savePage(e) {
       },
       body: JSON.stringify({
         enabled: pageEnabled.checked,
-        slug: pageSlug.value.trim(),
+        // Turning the page off sends no address, so a bad one in the box can't stop it.
+        ...(e?.type === "change" && !pageEnabled.checked ? {} : { slug: pageSlug.value.trim() }),
         openToWork: document.getElementById("pageOpenToWork").checked,
       }),
     });
@@ -600,7 +910,8 @@ async function savePage(e) {
 }
 
 // ── Page editor ──────────────────────────────────────────────────────────────
-// The page's content as fields. Saving makes it the user's own: a new CV no
+// The page's content as fields. Saving makes a draft to publish, and makes the
+// content the user's own: a new CV no
 // longer changes it until they choose "Remake from CV".
 
 const PAGE_LISTS = [
@@ -721,7 +1032,7 @@ async function savePageContent(e) {
 }
 
 async function remakePage() {
-  if (pageEdited && !confirm("Remake your page from your CV? Your edits will be replaced.")) return;
+  if (pageEdited && !confirm(t("page.confirmRemake"))) return;
   try {
     const jwt = await getJwt();
     const res = await fetch("/api/page/remake", { method: "POST", headers: { Authorization: `Bearer ${jwt}` } });
@@ -740,6 +1051,8 @@ async function remakePage() {
 // A private RSS link of new jobs that fit the CV; the link itself is the secret.
 
 function showFeed(feed) {
+  setupState.feed = feed.enabled;
+  renderSetup();
   const feedInfo = document.getElementById("feedInfo");
   document.getElementById("feedEnabled").checked = feed.enabled;
   document.getElementById("feedLinkRow").hidden = !feed.enabled;
@@ -747,11 +1060,11 @@ function showFeed(feed) {
   feedInfo.className = "cv-status";
   feedInfo.hidden = false;
   if (!feed.enabled) {
-    feedInfo.textContent = "Off. Turn it on for a private link to add to your feed reader.";
+    feedInfo.textContent = t("feed.off");
   } else if (!feed.scored) {
-    feedInfo.textContent = "Your account has no fit scores yet, so the feed stays empty until it does.";
+    feedInfo.textContent = t("feed.noScores");
   } else {
-    feedInfo.textContent = `New jobs from the last 30 days with fit ${feed.minFit} or more, open to Europe. Keep the link private: anyone with it can read the feed.`;
+    feedInfo.textContent = t("feed.on", { min: feed.minFit });
   }
 }
 
@@ -806,6 +1119,8 @@ async function copyFeedUrl() {
 // address confirmed from an emailed link.
 
 function showDigest(digest) {
+  setupState.digest = digest.status !== "off";
+  renderSetup();
   const input = document.getElementById("digestEmail");
   const info = document.getElementById("digestInfo");
   if (!input.matches(":focus")) input.value = digest.email;
@@ -815,16 +1130,16 @@ function showDigest(digest) {
   info.className = "cv-status";
   info.hidden = false;
   if (!digest.available) {
-    info.textContent = "Email digests aren't set up on this server yet.";
+    info.textContent = t("digest.unavailable");
     document.getElementById("digestForm").querySelector("button[type=submit]").disabled = true;
   } else if (digest.status === "pending") {
-    info.textContent = `Check ${digest.email} for a confirmation link. Nothing is sent until you confirm.`;
+    info.textContent = t("digest.pending", { email: digest.email });
   } else if (digest.status === "on") {
     info.textContent = digest.scored
-      ? `On: an email after each daily update that finds new jobs with fit ${digest.minFit} or more, open to Europe.`
-      : "On, but your account has no fit scores yet, so nothing is sent until it does.";
+      ? t("digest.on", { min: digest.minFit })
+      : t("digest.onNoScores");
   } else {
-    info.textContent = "Off.";
+    info.textContent = t("digest.off");
   }
 }
 
@@ -872,10 +1187,79 @@ async function stopDigest() {
   }
 }
 
+// ── Profile page and the get-started checklist ──────────────────────────────
+// The profile (CV, alerts, public page, saved answers) is its own page at
+// #profile, shown instead of the jobs; "Back to jobs" is a link to #.
+
+let profileScrollTarget = null;
+
+function showRoute() {
+  const profile = location.hash === "#profile" && isLoggedIn();
+  const loginPage = location.hash === "#login" && !isLoggedIn();
+  const was = document.body.classList.contains("profile-view") || document.body.classList.contains("login-view");
+  document.body.classList.toggle("profile-view", profile);
+  document.body.classList.toggle("login-view", loginPage);
+  if (loginPage && !was) {
+    // A fresh visit starts at "Log in"; a reset link has already chosen its mode.
+    if (!loginModePreset) setLoginMode("login");
+    loginModePreset = false;
+    window.scrollTo(0, 0);
+    focusLoginField();
+  } else if (profile && profileScrollTarget) {
+    document.getElementById(profileScrollTarget)?.scrollIntoView({ block: "start" });
+    profileScrollTarget = null;
+  } else if ((profile || loginPage) !== was) {
+    window.scrollTo(0, 0);
+  }
+}
+window.addEventListener("hashchange", showRoute);
+
+// Steps: a CV, an email or feed alert, and one liked or tracked job.
+const SETUP_HIDDEN_KEY = "hireme.setupHidden";
+const setupState = { cv: null, digest: false, feed: false };
+
+function renderSetup() {
+  const el = document.getElementById("setupChecklist");
+  if (!el) return;
+  const done = {
+    cv: setupState.cv === true,
+    alerts: setupState.digest || setupState.feed,
+    shortlist: likedJobs.size > 0 || applications.size > 0,
+  };
+  const count = Object.values(done).filter(Boolean).length;
+  let hidden = false;
+  try { hidden = localStorage.getItem(SETUP_HIDDEN_KEY) === "1"; } catch {}
+  // Not until the CV check is back, so it doesn't flash for set-up users.
+  el.hidden = !isLoggedIn() || hidden || setupState.cv === null || count === 3;
+  for (const li of el.querySelectorAll("[data-step]")) li.classList.toggle("done", done[li.dataset.step]);
+  const cvNote = el.querySelector('[data-step="cv"] .setup-note');
+  cvNote.textContent = t(fitScoring ? "setup.cvScoring" : done.cv ? "setup.cvDone" : "setup.cvNote");
+  document.getElementById("setupCount").textContent = t("setup.count", { n: count });
+}
+
+document.getElementById("setupChecklist").addEventListener("click", (e) => {
+  const link = e.target.closest("a[data-target]");
+  if (link) profileScrollTarget = link.dataset.target;
+});
+document.getElementById("setupHide").addEventListener("click", () => {
+  try { localStorage.setItem(SETUP_HIDDEN_KEY, "1"); } catch {}
+  renderSetup();
+});
+
+document.getElementById("addJobToggle").addEventListener("click", (e) => {
+  const section = document.getElementById("addJobSection");
+  section.hidden = !section.hidden;
+  e.currentTarget.setAttribute("aria-expanded", String(!section.hidden));
+  if (!section.hidden) document.getElementById("addJobLink").focus();
+});
+
 // Auth event listeners
 handleAuthCallback();
+checkDataOwner();
+setLoginMode("login");
+handleResetLink();
 document.getElementById("loginBtn").addEventListener("click", login);
-document.getElementById("logoutBtn").addEventListener("click", logout);
+document.getElementById("logoutBtn").addEventListener("click", signOut);
 document.getElementById("cvUploadBtn").addEventListener("click", uploadCv);
 document.getElementById("cvDownload").addEventListener("click", downloadCv);
 document.getElementById("cvDelete").addEventListener("click", deleteCv);
@@ -894,6 +1278,7 @@ document.getElementById("contactOff").addEventListener("click", () => {
   contactRequest("DELETE");
 });
 document.getElementById("pageForm").addEventListener("submit", savePage);
+document.getElementById("pagePublish").addEventListener("click", publishPage);
 document.getElementById("pageEditBtn").addEventListener("click", openPageEditor);
 document.getElementById("pageRemakeBtn").addEventListener("click", remakePage);
 document.getElementById("pageEditor").addEventListener("submit", savePageContent);
@@ -913,13 +1298,16 @@ document.getElementById("digestReminders").addEventListener("change", async (e) 
 document.getElementById("digestStop").addEventListener("click", stopDigest);
 document.getElementById("feedCopy").addEventListener("click", copyFeedUrl);
 document.getElementById("feedRotate").addEventListener("click", () => {
-  if (confirm("Make a new link? The current one stops working.")) saveFeed({ enabled: true, rotate: true });
+  if (confirm(t("feed.confirmRotate"))) saveFeed({ enabled: true, rotate: true });
 });
 
 // ── Job board ────────────────────────────────────────────────────────────────
 
 const jobsEl = document.getElementById("jobs");
 const searchEl = document.getElementById("search");
+// Ready to type on a desktop; on a touch screen focusing it would pop up the
+// keyboard over the page before anyone asked to search.
+if (matchMedia("(hover: hover) and (pointer: fine)").matches) searchEl.focus();
 const sortEl = document.getElementById("sort");
 const viewEl = document.getElementById("view");
 const countEl = document.getElementById("count");
@@ -934,6 +1322,7 @@ const downloadCsvEl = document.getElementById("downloadCsv");
 const clearGridFiltersEl = document.getElementById("clearGridFilters");
 
 let jobs = [];
+let customJobsLoaded = false;
 // The job selected with the keyboard (see Keyboard triage).
 let selectedJobId = null;
 const activeTags = new Set();
@@ -1078,14 +1467,10 @@ function matchesClosed(job) {
 
 const APPS_KEY = "jobBoard.applications";
 const VALID_STATUSES = ["interested", "applied", "interviewing", "offered", "rejected", "withdrawn"];
-const STATUS_LABELS = {
-  interested: "Interested",
-  applied: "Applied",
-  interviewing: "Interviewing",
-  offered: "Offered",
-  rejected: "Rejected",
-  withdrawn: "Withdrawn",
-};
+// STATUS_LABELS[status]: the status's name in the current language.
+const STATUS_LABELS = new Proxy({}, {
+  get: (_, status) => (VALID_STATUSES.includes(status) ? t(`status.${status}`) : undefined),
+});
 
 function loadAppsFromStorage() {
   try {
@@ -1134,13 +1519,32 @@ async function loadFit() {
     const jwt = await getJwt();
     const res = await fetch("/api/fit", { headers: { Authorization: `Bearer ${jwt}` } });
     if (!res.ok) return;
-    const { scores } = await res.json();
+    const { scores, scoring, unreadable } = await res.json();
+    showFitScoring(Boolean(scoring), Object.keys(scores || {}).length, Boolean(unreadable));
     fitScores.clear();
     for (const [id, entry] of Object.entries(scores || {})) fitScores.set(id, entry);
     fitSortOption.hidden = fitScores.size === 0;
     if (fitScores.size && !sortChosen) sortEl.value = "fit_desc";
     render();
   } catch {}
+}
+
+// While a run started by a CV upload is scoring, say so (in the profile and
+// the checklist) and fetch the scores again every 15 seconds: they're saved
+// as they come, so the list fills in before it finishes.
+let fitScoring = false;
+let fitPollTimer = 0;
+
+function showFitScoring(scoring, count, unreadable = false) {
+  fitScoring = scoring;
+  const status = document.getElementById("cvFitStatus");
+  status.hidden = !scoring && !unreadable;
+  status.textContent = scoring
+    ? t("fit.scoring", { progress: count ? t("fit.progress", { n: count }) : t("fit.starting") })
+    : unreadable ? t("fit.unreadable") : "";
+  clearTimeout(fitPollTimer);
+  if (scoring) fitPollTimer = setTimeout(loadFit, 15000);
+  renderSetup();
 }
 
 // ── Rich-text notes and letters ──────────────────────────────────────────────
@@ -1383,39 +1787,101 @@ function draftContent(jobId, data) {
   return out;
 }
 
-async function saveApplication(jobId, data) {
-  applications.set(jobId, data);
-  saveAppsToStorage();
-  if (!isLoggedIn()) return;
+// Changes the server hasn't confirmed yet, kept per account in localStorage so
+// a failed save is retried, even after a reload, instead of being lost:
+// job id → the application, or null for one that was untracked.
+const unsyncedKey = () => `jobBoard.unsyncedApps.${getUser() || ""}`;
+const RETRY_MS = 30_000;
+let syncing = null;
+let syncRetry = null;
+
+function loadUnsynced() {
   try {
-    const jwt = await getJwt();
-    fetch(`/api/applications/${encodeURIComponent(jobId)}`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(data),
-    });
-  } catch {}
+    return JSON.parse(localStorage.getItem(unsyncedKey()) || "{}");
+  } catch {
+    return {};
+  }
 }
 
-async function deleteApplication(jobId) {
+function markUnsynced(entries) {
+  localStorage.setItem(unsyncedKey(), JSON.stringify({ ...loadUnsynced(), ...entries }));
+}
+
+/** Send every unsynced change, one at a time, so an older save can't land after a newer one. */
+function syncApplications() {
+  syncing ??= sendUnsynced().finally(() => { syncing = null; });
+  return syncing;
+}
+
+async function sendUnsynced() {
+  clearTimeout(syncRetry);
+  const key = unsyncedKey();
+  const failed = new Set();
+  while (isLoggedIn() && unsyncedKey() === key) {
+    const next = Object.entries(loadUnsynced()).find(([id]) => !failed.has(id));
+    if (!next) break;
+    const [id, entry] = next;
+    const body = JSON.stringify(entry);
+    try {
+      const jwt = await getJwt();
+      if (unsyncedKey() !== key) return; // someone else logged in meanwhile
+      const res = await fetch(`/api/applications/${encodeURIComponent(id)}`, {
+        method: entry ? "PUT" : "DELETE",
+        headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        ...(entry ? { body } : {}),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (unsyncedKey() !== key) return;
+      // Unless it changed again while it was being sent.
+      const now = loadUnsynced();
+      if (JSON.stringify(now[id]) === body) {
+        delete now[id];
+        localStorage.setItem(key, JSON.stringify(now));
+      }
+    } catch (err) {
+      console.warn(`Could not save application ${id}:`, err);
+      failed.add(id);
+    }
+  }
+  const unsaved = failed.size > 0 && isLoggedIn();
+  const status = document.getElementById("saveStatus");
+  status.hidden = !unsaved;
+  if (unsaved) {
+    status.textContent = tn("apps.unsaved", failed.size);
+    syncRetry = setTimeout(syncApplications, RETRY_MS);
+  }
+}
+
+window.addEventListener("online", () => syncApplications());
+
+/** What to keep about a job with its application, for when it's no longer listed. */
+function jobSnapshot(jobId) {
+  const job = jobs.find((j) => j.id === jobId);
+  return job && { title: job.title || "", organization_name: job.organization_name || "", link: job.link || "" };
+}
+
+function saveApplication(jobId, data) {
+  const job = jobSnapshot(jobId) ?? data.job;
+  const entry = job ? { ...data, job } : data;
+  applications.set(jobId, entry);
+  saveAppsToStorage();
+  if (!isLoggedIn()) return;
+  markUnsynced({ [jobId]: entry });
+  return syncApplications();
+}
+
+function deleteApplication(jobId) {
   applications.delete(jobId);
   saveAppsToStorage();
   if (!isLoggedIn()) return;
-  try {
-    const jwt = await getJwt();
-    fetch(`/api/applications/${encodeURIComponent(jobId)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${jwt}` },
-    });
-  } catch {}
+  markUnsynced({ [jobId]: null });
+  return syncApplications();
 }
 
 async function loadApplications() {
   if (!isLoggedIn()) return;
   try {
+    await syncApplications();
     const jwt = await getJwt();
     const res = await fetch("/api/applications", {
       headers: { Authorization: `Bearer ${jwt}` },
@@ -1424,23 +1890,36 @@ async function loadApplications() {
       const data = await res.json();
       applications.clear();
       for (const [id, entry] of Object.entries(data)) applications.set(id, entry);
+      // What couldn't be sent is newer than the server's copy.
+      for (const [id, entry] of Object.entries(loadUnsynced())) {
+        if (entry) applications.set(id, entry);
+        else applications.delete(id);
+      }
       saveAppsToStorage();
       render();
     } else if (res.status === 404 && applications.size) {
       // Push local state up to the server
-      for (const [id, entry] of applications) {
-        const jwt2 = await getJwt();
-        fetch(`/api/applications/${encodeURIComponent(id)}`, {
-          method: "PUT",
-          headers: {
-            Authorization: `Bearer ${jwt2}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(entry),
-        });
-      }
+      markUnsynced(Object.fromEntries(applications));
+      await syncApplications();
     }
   } catch {}
+}
+
+/** Tracked applications whose job is gone from the boards, as jobs to show in the Tracked view. */
+function delistedJobs() {
+  if (!jobs.length) return [];
+  const listed = new Set(jobs.map((j) => j.id));
+  return [...applications]
+    // Jobs added by link load after the rest: until then they aren't missing.
+    .filter(([id]) => !listed.has(id) && (customJobsLoaded || !id.startsWith("custom-")))
+    .map(([id, app]) => ({
+      id,
+      title: app.job?.title || t("card.delistedTitle"),
+      organization_name: app.job?.organization_name || "",
+      link: app.job?.link || "",
+      source: t("card.delisted"),
+      delisted: true,
+    }));
 }
 
 function toggleTracked(jobId) {
@@ -1483,6 +1962,7 @@ async function loadCustomJobs() {
     });
     if (!res.ok) return;
     const customJobs = await res.json();
+    customJobsLoaded = true;
     jobs = [...jobs.filter((j) => j.source !== "custom"), ...customJobs];
     render();
   } catch {}
@@ -1541,10 +2021,11 @@ addJobForm?.addEventListener("submit", async (e) => {
 });
 
 // Granular, global control over which detail sections cards show:
-// job board tags (source badges), salary, description, and topic tags.
+// job board tags (source badges), description, and topic tags. (Salary is
+// always in the facts row.)
 // Every card respects the same settings - there's no per-card override.
 const DETAIL_SETTINGS_KEY = "jobBoard.detailSettings";
-const DETAIL_KEYS = ["sources", "salary", "description", "tags"];
+const DETAIL_KEYS = ["sources", "description", "tags"];
 
 function loadDetailSettings() {
   let saved = {};
@@ -1567,6 +2048,7 @@ function saveDetailSettings() {
 function renderDetailToggles() {
   for (const btn of detailToggleEls) {
     btn.classList.toggle("active", detailSettings[btn.dataset.detail]);
+    btn.setAttribute("aria-pressed", String(!!detailSettings[btn.dataset.detail]));
   }
 }
 
@@ -1655,17 +2137,17 @@ function loginNudgeEl() {
     el.setAttribute("role", "status");
     el.hidden = true;
     const text = document.createElement("span");
-    text.textContent = "Your likes and hidden jobs are saved only in this browser. Log in to keep them on every device.";
+    text.textContent = t("nudge.text");
     const loginBtn = document.createElement("button");
     loginBtn.type = "button";
     loginBtn.className = "btn btn--primary btn--small";
-    loginBtn.textContent = "Log in";
+    loginBtn.textContent = t("nav.login");
     loginBtn.addEventListener("click", login);
     const close = document.createElement("button");
     close.type = "button";
     close.className = "btn btn--quiet btn--small";
     close.textContent = "×";
-    close.setAttribute("aria-label", "Dismiss");
+    close.setAttribute("aria-label", t("nudge.dismiss"));
     close.addEventListener("click", () => {
       try {
         localStorage.setItem(NUDGE_KEY, "1");
@@ -1721,6 +2203,7 @@ function isTypingTarget(el) {
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
   if (isTypingTarget(e.target) || layoutEl.value === "table") return;
+  if (document.body.classList.contains("profile-view") || document.body.classList.contains("login-view")) return;
   const cards = [...jobsEl.querySelectorAll("article.job")];
   const index = cards.findIndex((c) => c.dataset.id === selectedJobId);
   const id = index >= 0 ? selectedJobId : null;
@@ -1790,10 +2273,10 @@ function showUndoHide(id) {
   const job = jobs.find((j) => j.id === id);
   const el = undoToastEl();
   const text = document.createElement("span");
-  text.textContent = `Hidden: ${job?.title || "job"}`;
+  text.textContent = t("undo.hidden", { title: job?.title || t("undo.job") });
   const undo = document.createElement("button");
   undo.type = "button";
-  undo.textContent = "Undo";
+  undo.textContent = t("undo.undo");
   undo.addEventListener("click", () => {
     if (hiddenJobs.has(id)) toggleHidden(id);
     else hideUndoToast();
@@ -1835,7 +2318,7 @@ function formatAbsoluteDate(date) {
   const now = new Date();
   const opts = { month: "short", day: "numeric" };
   if (date.getUTCFullYear() !== now.getUTCFullYear()) opts.year = "numeric";
-  return date.toLocaleDateString("en-US", { ...opts, timeZone: "UTC" });
+  return date.toLocaleDateString(locale(), { ...opts, timeZone: "UTC" });
 }
 
 function daysBetween(a, b) {
@@ -1846,22 +2329,22 @@ function formatPosted(dateStr) {
   const date = parseDate(dateStr);
   if (!date) return "";
   const diff = daysBetween(date, new Date());
-  if (diff <= 0) return "Posted today";
-  if (diff === 1) return "Posted yesterday";
-  if (diff < 14) return `Posted ${diff} days ago`;
-  if (diff < 60) return `Posted ${Math.round(diff / 7)} weeks ago`;
-  return `Posted ${formatAbsoluteDate(date)}`;
+  if (diff <= 0) return t("posted.today");
+  if (diff === 1) return t("posted.yesterday");
+  if (diff < 14) return tn("posted.days", diff);
+  if (diff < 60) return tn("posted.weeks", Math.round(diff / 7));
+  return t("posted.date", { date: formatAbsoluteDate(date) });
 }
 
 function formatCloses(dateStr) {
   const date = parseDate(dateStr);
   if (!date) return "";
   const diff = daysBetween(new Date(), date);
-  if (diff < 0) return `Closed ${formatAbsoluteDate(date)}`;
-  if (diff === 0) return "Closes today";
-  if (diff === 1) return "Closes tomorrow";
-  if (diff <= 21) return `Closes in ${diff} days`;
-  return `Closes ${formatAbsoluteDate(date)}`;
+  if (diff < 0) return t("closes.past", { date: formatAbsoluteDate(date) });
+  if (diff === 0) return t("closes.today");
+  if (diff === 1) return t("closes.tomorrow");
+  if (diff <= 21) return tn("closes.days", diff);
+  return t("closes.date", { date: formatAbsoluteDate(date) });
 }
 
 function matchesSearch(job, term) {
@@ -1911,14 +2394,19 @@ function sortJobs(list, mode) {
     case "posted_asc":
       sorted.sort((a, b) => (a.publication_date || "").localeCompare(b.publication_date || ""));
       break;
-    case "closing_soon":
+    case "closing_soon": {
+      // Deadlines already past count as none: they go last, not first.
+      const today = new Date().toISOString().slice(0, 10);
+      const open = (job) => (job.close_date && job.close_date >= today ? job.close_date : "");
       sorted.sort((a, b) => {
-        if (!a.close_date && !b.close_date) return 0;
-        if (!a.close_date) return 1;
-        if (!b.close_date) return -1;
-        return a.close_date.localeCompare(b.close_date);
+        const ca = open(a), cb = open(b);
+        if (!ca && !cb) return 0;
+        if (!ca) return 1;
+        if (!cb) return -1;
+        return ca.localeCompare(cb);
       });
       break;
+    }
     case "org":
       sorted.sort((a, b) => (a.organization_name || "").localeCompare(b.organization_name || ""));
       break;
@@ -1957,12 +2445,70 @@ function buildSourceRow(job) {
   return row;
 }
 
-function buildSalaryRow(job) {
-  if (!job.salary_range) return null;
-  const salary = document.createElement("div");
-  salary.className = "job-salary";
-  salary.textContent = job.salary_range;
-  return salary;
+// "$150K–$350K/yr" from the parsed salary columns; "" when there's nothing
+// to compare ("Competitive", or no salary given).
+const SALARY_PERIODS = ["year", "month", "week", "day", "hour"];
+
+function formatSalaryShort(job) {
+  if (job.salary_period === "unpaid") return t("salary.unpaid");
+  const min = Number(job.salary_min) || 0;
+  const max = Number(job.salary_max) || 0;
+  if (!min && !max) return "";
+  let money;
+  try {
+    const fmt = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: job.salary_currency || "USD",
+      notation: "compact",
+      maximumFractionDigits: 0,
+    });
+    money = (n) => fmt.format(n);
+  } catch {
+    money = (n) => `${n.toLocaleString("en")} ${job.salary_currency || ""}`.trim();
+  }
+  const amount = min && max && min !== max ? `${money(min)}–${money(max)}`
+    : min ? money(min)
+    : t("salary.upTo", { amount: money(max) });
+  return amount + (SALARY_PERIODS.includes(job.salary_period) ? t(`salary.${job.salary_period}`) : "");
+}
+
+// "Entry–Senior" from the board's levels ("Mid (5–9y); Senior (10y+)"), in
+// order; "" for "Multiple levels" or nothing.
+const LEVELS = ["Entry", "Junior", "Mid", "Senior"];
+
+function formatLevels(job) {
+  const text = job.experience || "";
+  const found = LEVELS.filter((level) => text.includes(level)).map((level) => t(`level.${level}`));
+  if (!found.length) return "";
+  const range = found.length === 1 ? found[0] : `${found[0]}–${found.at(-1)}`;
+  return t("level.range", { range });
+}
+
+// The one-line summary under the organization: what kind of job, in which
+// cause, at what level and pay, whether it's open to Europe, and the deadline.
+function buildFactsRow(job) {
+  const row = document.createElement("p");
+  row.className = "job-facts";
+  const add = (text, className, title) => {
+    if (!text) return;
+    const span = document.createElement("span");
+    span.textContent = text;
+    if (className) span.className = className;
+    if (title) span.title = title;
+    row.appendChild(span);
+  };
+  add((job.job_type || "").split(";").map((type) => boardTerm(type.trim())).filter(Boolean).join(" / "), "fact-types");
+  add(boardTerm((job.cause_area || "").split(";")[0].trim()));
+  const levels = formatLevels(job);
+  add(levels, (job.experience || "").includes("Entry") ? "fact-good" : "", job.experience);
+  add(formatSalaryShort(job), "", job.salary_range);
+  if (job.europe === "yes") add(t("europe.open"), "fact-good", job.europe_reason || t("europe.openTitle"));
+  if (job.close_date && !job.closed) {
+    const date = parseDate(job.close_date);
+    const days = date ? daysBetween(new Date(), date) : Infinity;
+    add(formatCloses(job.close_date), days >= 0 && days <= 7 ? "fact-urgent" : "", t("closes.title", { date: job.close_date }));
+  }
+  return row.childElementCount ? row : null;
 }
 
 function buildDescriptionBlock(job) {
@@ -1977,13 +2523,13 @@ function buildDescriptionBlock(job) {
 
   const toggle = document.createElement("button");
   toggle.className = "job-desc-toggle";
-  toggle.textContent = "Show more";
+  toggle.textContent = t("card.showMore");
   // Hidden until the deferred overflow check (see updateDescriptionToggles)
   // confirms the text actually needs clamping.
   toggle.hidden = true;
   toggle.addEventListener("click", () => {
     const expanded = wrap.classList.toggle("expanded");
-    toggle.textContent = expanded ? "Show less" : "Show more";
+    toggle.textContent = expanded ? t("card.showLess") : t("card.showMore");
   });
   wrap.appendChild(toggle);
 
@@ -2012,13 +2558,13 @@ function buildTagsRow(job, { collapse }) {
     }
     const more = document.createElement("button");
     more.className = "chip more-toggle";
-    more.textContent = `+${hiddenTags.length} more`;
+    more.textContent = t("card.moreTags", { n: hiddenTags.length });
     more.addEventListener("click", () => {
       const expanded = tagRow.classList.toggle("expanded");
       for (const chip of tagRow.querySelectorAll('[data-overflow="true"]')) {
         chip.hidden = !expanded;
       }
-      more.textContent = expanded ? "Show less" : `+${hiddenTags.length} more`;
+      more.textContent = expanded ? t("card.showLess") : t("card.moreTags", { n: hiddenTags.length });
     });
     tagRow.appendChild(more);
   }
@@ -2057,12 +2603,18 @@ function renderSourceFilters() {
     }
   }
   sourceFiltersEl.innerHTML = "";
+  const label = document.createElement("span");
+  label.className = "detail-toggles-label";
+  label.textContent = t("boards.label");
+  const group = document.createElement("span");
+  group.className = "chip-group";
+  sourceFiltersEl.append(label, group);
   for (const [source, count] of [...counts.entries()].sort()) {
     const btn = document.createElement("button");
     btn.className = "chip source-chip" + (activeSources.has(source) ? " active" : "");
     btn.textContent = `${source} (${count})`;
     btn.addEventListener("click", () => toggleSource(source));
-    sourceFiltersEl.appendChild(btn);
+    group.appendChild(btn);
   }
 }
 
@@ -2082,17 +2634,19 @@ function jobCard(job) {
   const titleWrap = document.createElement("div");
   const title = document.createElement("h2");
   title.className = "job-title";
-  const titleLink = document.createElement("a");
-  titleLink.href = job.link || "#";
-  titleLink.target = "_blank";
-  titleLink.rel = "noopener noreferrer";
-  titleLink.textContent = job.title || "Untitled role";
+  const titleLink = document.createElement(job.delisted && !job.link ? "span" : "a");
+  if (titleLink.tagName === "A") {
+    titleLink.href = job.link || "#";
+    titleLink.target = "_blank";
+    titleLink.rel = "noopener noreferrer";
+  }
+  titleLink.textContent = job.title || t("card.untitled");
   title.appendChild(titleLink);
   if (isNew(job)) {
     const badge = document.createElement("span");
     badge.className = "new-badge";
-    badge.textContent = "New";
-    badge.title = `First seen ${job.first_seen}, since your last visit on ${visits.previous}`;
+    badge.textContent = t("card.new");
+    badge.title = t("card.newTitle", { first: job.first_seen, previous: visits.previous });
     title.append(" ", badge);
   }
   titleWrap.appendChild(title);
@@ -2104,12 +2658,21 @@ function jobCard(job) {
     orgLink.href = job.organization_url;
     orgLink.target = "_blank";
     orgLink.rel = "noopener noreferrer";
-    orgLink.textContent = job.organization_name || "Unknown organization";
+    orgLink.textContent = job.organization_name || t("card.unknownOrg");
     org.appendChild(orgLink);
   } else {
-    org.textContent = job.organization_name || "Unknown organization";
+    org.textContent = job.organization_name || t("card.unknownOrg");
   }
   titleWrap.appendChild(org);
+  const facts = buildFactsRow(job);
+  if (facts) titleWrap.appendChild(facts);
+
+  if (job.delisted) {
+    const delistedEl = document.createElement("p");
+    delistedEl.className = "job-delisted";
+    delistedEl.textContent = t("card.delisted");
+    titleWrap.appendChild(delistedEl);
+  }
 
   const fit = fitScores.get(job.id);
   if (fit) {
@@ -2118,20 +2681,20 @@ function jobCard(job) {
     const badge = document.createElement("span");
     badge.className = `fit-score fit-${fitBand(fit.score)}`;
     badge.textContent = fit.score;
-    badge.title = "How well this job fits your CV (0–100)";
+    badge.title = t("card.fitTitle");
     fitEl.append(badge, ` ${fit.reason}`);
     titleWrap.appendChild(fitEl);
   }
   if (job.europe === "no") {
     const europeEl = document.createElement("p");
     europeEl.className = "job-europe";
-    europeEl.textContent = `Not open to Europe${job.europe_reason ? `: ${job.europe_reason}` : ""}`;
+    europeEl.textContent = t("europe.not") + (job.europe_reason ? `: ${job.europe_reason}` : "");
     titleWrap.appendChild(europeEl);
   }
   if (job.closed) {
     const closedEl = document.createElement("p");
     closedEl.className = "job-closed";
-    closedEl.textContent = `Posting closed: its page is gone (since ${job.closed})`;
+    closedEl.textContent = t("card.closed", { date: job.closed });
     titleWrap.appendChild(closedEl);
   }
 
@@ -2139,11 +2702,10 @@ function jobCard(job) {
   meta.className = "job-meta";
   const parts = [];
   if (job.publication_date) parts.push(formatPosted(job.publication_date));
-  if (job.close_date) parts.push(formatCloses(job.close_date));
   meta.textContent = parts.join(" · ");
   const titleParts = [];
-  if (job.publication_date) titleParts.push(`Posted: ${job.publication_date}`);
-  if (job.close_date) titleParts.push(`Closes: ${job.close_date}`);
+  if (job.publication_date) titleParts.push(t("posted.title", { date: job.publication_date }));
+  if (job.close_date) titleParts.push(t("closes.title", { date: job.close_date }));
   if (titleParts.length) meta.title = titleParts.join("\n");
 
   const actions = document.createElement("div");
@@ -2151,23 +2713,23 @@ function jobCard(job) {
 
   const likeBtn = document.createElement("button");
   likeBtn.className = "action-btn like-btn" + (isLiked ? " active" : "");
-  likeBtn.textContent = isLiked ? "★ Liked" : "☆ Like";
-  likeBtn.title = isLiked ? "Remove from liked" : "Mark as liked";
+  likeBtn.textContent = isLiked ? t("card.liked") : t("card.like");
+  likeBtn.title = isLiked ? t("card.unlikeTitle") : t("card.likeTitle");
   likeBtn.addEventListener("click", () => toggleLiked(job.id));
   actions.appendChild(likeBtn);
 
   const hideBtn = document.createElement("button");
   hideBtn.className = "action-btn hide-btn" + (isHidden ? " active" : "");
-  hideBtn.textContent = isHidden ? "↺ Restore" : "✕ Not relevant";
-  hideBtn.title = isHidden ? "Restore to list" : "Hide as not relevant";
+  hideBtn.textContent = isHidden ? t("card.restore") : t("card.hide");
+  hideBtn.title = isHidden ? t("card.restoreTitle") : t("card.hideTitle");
   hideBtn.addEventListener("click", () => toggleHidden(job.id));
   actions.appendChild(hideBtn);
 
   if (isLoggedIn()) {
     const trackBtn = document.createElement("button");
     trackBtn.className = "action-btn track-btn" + (isTracked ? " active" : "");
-    trackBtn.textContent = isTracked ? "◉ Tracked" : "○ Track";
-    trackBtn.title = isTracked ? "Remove from tracked" : "Track this application";
+    trackBtn.textContent = isTracked ? t("card.tracked") : t("card.track");
+    trackBtn.title = isTracked ? t("card.untrackTitle") : t("card.trackTitle");
     trackBtn.addEventListener("click", () => toggleTracked(job.id));
     actions.appendChild(trackBtn);
     // Outside the Tracked view (whose panel has its own), the status can be
@@ -2176,7 +2738,7 @@ function jobCard(job) {
       const status = applications.get(job.id).status;
       const select = document.createElement("select");
       select.className = `card-status-select app-badge--${status}`;
-      select.setAttribute("aria-label", "Application status");
+      select.setAttribute("aria-label", t("card.statusLabel"));
       for (const s of VALID_STATUSES) {
         const opt = document.createElement("option");
         opt.value = s;
@@ -2195,8 +2757,8 @@ function jobCard(job) {
   if (job.source === "custom") {
     const removeBtn = document.createElement("button");
     removeBtn.className = "action-btn remove-btn";
-    removeBtn.textContent = "🗑 Remove";
-    removeBtn.title = "Remove this job you added";
+    removeBtn.textContent = t("card.remove");
+    removeBtn.title = t("card.removeTitle");
     removeBtn.addEventListener("click", () => removeCustomJob(job.id));
     actions.appendChild(removeBtn);
   }
@@ -2212,7 +2774,6 @@ function jobCard(job) {
 
   const sections = {
     sources: buildSourceRow(job),
-    salary: buildSalaryRow(job),
     description: buildDescriptionBlock(job),
     tags: buildTagsRow(job, { collapse: true }),
   };
@@ -2328,14 +2889,14 @@ function jobCard(job) {
 function renderViewOptions() {
   const likedCount = jobs.filter((j) => likedJobs.has(j.id) && !hiddenJobs.has(j.id)).length;
   const hiddenCount = jobs.filter((j) => hiddenJobs.has(j.id)).length;
-  const trackedCount = jobs.filter((j) => applications.has(j.id)).length;
+  const trackedCount = jobs.filter((j) => applications.has(j.id)).length + delistedJobs().length;
   const newCount = jobs.filter((j) => isNew(j) && !hiddenJobs.has(j.id)).length;
   const option = (value) => viewEl.querySelector(`option[value="${value}"]`);
-  option("liked").textContent = `Liked (${likedCount})`;
-  option("hidden").textContent = `Not relevant (${hiddenCount})`;
-  option("tracked").textContent = `Tracked (${trackedCount})`;
+  option("liked").textContent = t("view.likedCount", { n: likedCount });
+  option("hidden").textContent = t("view.hiddenCount", { n: hiddenCount });
+  option("tracked").textContent = t("view.trackedCount", { n: trackedCount });
   // Offered from the second day you visit: before that nothing can be new.
-  option("new").textContent = `New since your last visit (${newCount})`;
+  option("new").textContent = t("view.newCount", { n: newCount });
   option("new").hidden = !visits.previous;
 }
 
@@ -3072,10 +3633,10 @@ function writeFiltersToUrl() {
 // jobs get there; otherwise each filter gets a button removing just it, with
 // how many jobs that would bring back.
 const EMPTY_VIEW_TEXT = {
-  liked: "You haven't liked any jobs yet. Like one (☆ or the l key) to keep it here.",
-  hidden: "You haven't marked any jobs as not relevant.",
-  tracked: "You aren't tracking any applications yet. Track a job (○ or the t key) to follow it here.",
-  new: "Nothing new since your last visit.",
+  liked: "empty.liked",
+  hidden: "empty.hidden",
+  tracked: "empty.tracked",
+  new: "empty.new",
 };
 
 function emptyButton(label, onclick) {
@@ -3103,38 +3664,38 @@ function renderEmptyState(term) {
   actions.className = "empty-actions";
   const viewIsEmpty = view !== "all" && !jobs.some((j) => matchesView(j, view));
   if (viewIsEmpty) {
-    message.textContent = EMPTY_VIEW_TEXT[view] || "No jobs here yet.";
-    actions.append(emptyButton("Show all jobs", () => {
+    message.textContent = t(EMPTY_VIEW_TEXT[view] || "empty.default");
+    actions.append(emptyButton(t("empty.showAll"), () => {
       viewEl.value = "all";
       render();
     }));
   } else {
-    message.textContent = "No jobs match your filters. Remove one:";
-    const jobsLabel = (n) => `(${n} job${n === 1 ? "" : "s"})`;
+    message.textContent = t("empty.noMatch");
+    const jobsLabel = (n) => tn("count.jobs", n);
     if (term) {
-      actions.append(emptyButton(`Search “${searchEl.value.trim()}” ${jobsLabel(countShown({ term: "" }))}`, () => {
+      actions.append(emptyButton(t("empty.search", { q: searchEl.value.trim(), jobs: jobsLabel(countShown({ term: "" })) }), () => {
         searchEl.value = "";
         render();
       }));
     }
     for (const tag of activeTags) {
       const rest = new Set([...activeTags].filter((t) => t !== tag));
-      actions.append(emptyButton(`Tag ${tag} ${jobsLabel(countShown({ tags: rest }))}`, () => toggleTag(tag)));
+      actions.append(emptyButton(t("empty.tag", { tag, jobs: jobsLabel(countShown({ tags: rest })) }), () => toggleTag(tag)));
     }
     for (const source of activeSources) {
       const rest = new Set([...activeSources].filter((s) => s !== source));
-      actions.append(emptyButton(`Board ${source} ${jobsLabel(countShown({ sources: rest }))}`, () => toggleSource(source)));
+      actions.append(emptyButton(t("empty.board", { source, jobs: jobsLabel(countShown({ sources: rest })) }), () => toggleSource(source)));
     }
     const notEurope = countShown({ europe: true });
     if (!includeNotEurope && europeFilterApplies() && notEurope) {
-      actions.append(emptyButton(`Show jobs not open to Europe ${jobsLabel(notEurope)}`, () => europeToggleEl.click()));
+      actions.append(emptyButton(t("empty.notEurope", { jobs: jobsLabel(notEurope) }), () => europeToggleEl.click()));
     }
     const closed = countShown({ closed: true });
     if (!includeClosed && europeFilterApplies() && closed) {
-      actions.append(emptyButton(`Show closed jobs ${jobsLabel(closed)}`, () => closedToggleEl.click()));
+      actions.append(emptyButton(t("empty.closed", { jobs: jobsLabel(closed) }), () => closedToggleEl.click()));
     }
     if (term || activeTags.size || activeSources.size) {
-      actions.append(emptyButton("Clear all filters", () => {
+      actions.append(emptyButton(t("empty.clear"), () => {
         searchEl.value = "";
         activeTags.clear();
         activeSources.clear();
@@ -3194,15 +3755,17 @@ function boardCard(job) {
   });
   card.addEventListener("dragend", () => card.classList.remove("dragging"));
 
-  const title = document.createElement("a");
+  const title = document.createElement(job.delisted && !job.link ? "span" : "a");
   title.className = "board-title";
-  title.href = job.link || "#";
-  title.target = "_blank";
-  title.rel = "noopener noreferrer";
+  if (title.tagName === "A") {
+    title.href = job.link || "#";
+    title.target = "_blank";
+    title.rel = "noopener noreferrer";
+  }
   title.textContent = job.title || "Untitled role";
   const org = document.createElement("div");
   org.className = "board-meta";
-  org.textContent = [job.organization_name, job.closed ? "Posting closed" : job.close_date ? formatCloses(job.close_date) : ""]
+  org.textContent = [job.organization_name, job.delisted ? t("card.delisted") : job.closed ? "Posting closed" : job.close_date ? formatCloses(job.close_date) : ""]
     .filter(Boolean).join(" · ");
 
   const select = document.createElement("select");
@@ -3265,9 +3828,11 @@ for (const btn of trackedLayoutEl.querySelectorAll("button")) {
 
 function render() {
   writeFiltersToUrl();
+  renderSetup();
   const term = searchEl.value.trim().toLowerCase();
   const table = layoutEl.value === "table";
-  const unfiltered = jobs.filter(
+  const all = viewEl.value === "tracked" ? [...jobs, ...delistedJobs()] : jobs;
+  const unfiltered = all.filter(
     (j) =>
       matchesSearch(j, term) &&
       matchesActiveTags(j) &&
@@ -3279,10 +3844,10 @@ function render() {
   const closedCount = unfiltered.filter((j) => j.closed && matchesEurope(j)).length;
   closedToggleEl.hidden = !closedCount || !europeFilterApplies();
   closedToggleEl.setAttribute("aria-pressed", String(includeClosed));
-  closedToggleEl.textContent = `${includeClosed ? "Hide" : "Show"} ${closedCount} closed`;
+  closedToggleEl.textContent = t(includeClosed ? "closed.hide" : "closed.show", { n: closedCount });
   europeToggleEl.hidden = !notEurope || !europeFilterApplies();
   europeToggleEl.setAttribute("aria-pressed", String(includeNotEurope));
-  europeToggleEl.textContent = `${includeNotEurope ? "Hide" : "Show"} ${notEurope} not open to Europe`;
+  europeToggleEl.textContent = t(includeNotEurope ? "europe.hide" : "europe.show", { n: notEurope });
   gridBase = table ? base : [];
   const filtered = table && gridFilters.size ? base.filter((j) => matchesGridFilters(j)) : base;
   const sorted = sortJobs(filtered, sortEl.value);
@@ -3290,7 +3855,7 @@ function render() {
   renderSourceFilters();
   renderActiveTags();
   renderViewOptions();
-  countEl.textContent = `${sorted.length} job${sorted.length === 1 ? "" : "s"}`;
+  countEl.textContent = tn("count.jobs", sorted.length);
   // The cards are rebuilt from scratch: save what's being typed first.
   closeLiveFields();
   jobsEl.innerHTML = "";
@@ -3327,12 +3892,12 @@ function render() {
   }
   if (low.length) {
     const shown = sorted.length - low.length;
-    countEl.textContent = `${shown} job${shown === 1 ? "" : "s"} + ${low.length} probably not`;
+    countEl.textContent = t("count.withLow", { jobs: tn("count.jobs", shown), low: low.length });
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "low-fit-toggle";
     toggle.setAttribute("aria-expanded", String(showLowFit));
-    toggle.textContent = `${showLowFit ? "▾" : "▸"} Probably not for you (${low.length}): scored below ${LOW_FIT}`;
+    toggle.textContent = `${showLowFit ? "▾" : "▸"} ${t("lowFit.toggle", { n: low.length, min: LOW_FIT })}`;
     toggle.addEventListener("click", () => {
       showLowFit = !showLowFit;
       render();
@@ -3343,9 +3908,18 @@ function render() {
   requestAnimationFrame(updateDescriptionToggles);
 }
 
+// Switching language redraws what this file wrote: the list and its
+// controls, the checklist, and (logged in) the profile's statuses.
+onLanguageChange = () => {
+  renderSourceFilters();
+  renderViewOptions();
+  render();
+  if (isLoggedIn()) updateAuthUI();
+};
+
 async function init() {
   updateAuthUI();
-  countEl.textContent = "Loading…";
+  countEl.textContent = t("count.loading");
   const res = await fetch("/api/jobs");
   jobs = await res.json();
   readFiltersFromUrl();
