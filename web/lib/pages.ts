@@ -1,10 +1,11 @@
 // Opt-in portfolio pages: each user who turns one on gets a public page at
 // <slug>.<PAGES_DOMAIN>, built from their CV. pages_cv.py writes the content
-// (data/page-content/<id>.json), which the user can then edit; this module
-// keeps the user's settings (data/pages/<id>.json), checks slugs and edits,
-// and renders the HTML.
+// (data/page-content/<id>.json), which the user can then edit. That is a draft
+// only they see; publishing copies it to data/page-published/<id>.json, the one
+// the public gets. This module keeps the user's settings (data/pages/<id>.json),
+// checks slugs and edits, and renders the HTML.
 
-import { readdir, unlink } from "fs/promises";
+import { mkdir, readdir, rename, rm, unlink } from "fs/promises";
 import path from "path";
 import TOKENS from "../public/tokens.css" with { type: "text" };
 import { writeFileAtomic } from "./write-file";
@@ -82,6 +83,14 @@ function contentPath(dir: string, userId: number): string {
   return path.join(dir, "page-content", `${userId}.json`);
 }
 
+function publishedPath(dir: string, userId: number): string {
+  return path.join(dir, "page-published", `${userId}.json`);
+}
+
+function cvPath(dir: string, userId: number): string {
+  return path.join(dir, "cv", `${userId}.pdf`);
+}
+
 export async function readSettings(dir: string, userId: number): Promise<PageSettings | null> {
   const file = Bun.file(settingsPath(dir, userId));
   return (await file.exists()) ? file.json() : null;
@@ -91,9 +100,49 @@ export async function writeSettings(dir: string, userId: number, settings: PageS
   await writeFileAtomic(settingsPath(dir, userId), JSON.stringify(settings, null, 1));
 }
 
+/** The draft: the latest content, made from the CV or edited, published or not. */
 export async function readContent(dir: string, userId: number): Promise<PageContent | null> {
   const file = Bun.file(contentPath(dir, userId));
   return (await file.exists()) ? file.json() : null;
+}
+
+/** The content the user last published, which is what the public sees. */
+export async function readPublished(dir: string, userId: number): Promise<PageContent | null> {
+  const file = Bun.file(publishedPath(dir, userId));
+  return (await file.exists()) ? file.json() : null;
+}
+
+/** Names one exact version of the content: any change to it gives another id. */
+export function draftId(page: PageContent): string {
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(page)).digest("hex");
+}
+
+export async function publishContent(dir: string, userId: number, page: PageContent): Promise<void> {
+  await mkdir(path.join(dir, "page-published"), { recursive: true });
+  await writeFileAtomic(publishedPath(dir, userId), JSON.stringify(page, null, 1));
+  // The CV may have been deleted meanwhile, and the page with it: don't leave
+  // a copy behind that a later CV would bring back.
+  if (!(await Bun.file(cvPath(dir, userId)).exists())) await removeContent(dir, userId);
+}
+
+/**
+ * Once, on the first start with drafts: content used to be public as soon as it
+ * was made, so what was being served then counts as published. Without this,
+ * those pages would go down. Done when data/page-published exists, which is
+ * moved into place whole, so a run cut short starts over.
+ */
+export async function publishExistingPages(dir: string): Promise<void> {
+  const done = path.join(dir, "page-published");
+  if (await readdir(done).then(() => true, () => false)) return;
+  const tmp = `${done}.tmp`;
+  await rm(tmp, { recursive: true, force: true });
+  await mkdir(tmp, { recursive: true });
+  for (const { userId, settings } of await allSettings(dir)) {
+    if (!settings.enabled || !(await Bun.file(cvPath(dir, userId)).exists())) continue;
+    const page = await readContent(dir, userId).catch(() => null);
+    if (page) await Bun.write(path.join(tmp, `${userId}.json`), JSON.stringify(page, null, 1));
+  }
+  await rename(tmp, done);
 }
 
 async function allSettings(dir: string): Promise<{ userId: number; settings: PageSettings }[]> {
@@ -110,6 +159,7 @@ async function allSettings(dir: string): Promise<{ userId: number; settings: Pag
 
 export async function removeContent(dir: string, userId: number): Promise<void> {
   await unlink(contentPath(dir, userId)).catch(() => {});
+  await unlink(publishedPath(dir, userId)).catch(() => {});
 }
 
 /** The user who holds this slug (even with their page off), or null if it's free. */
@@ -135,15 +185,15 @@ export async function writeContent(dir: string, userId: number, page: PageConten
   await writeFileAtomic(contentPath(dir, userId), JSON.stringify(page, null, 1));
 }
 
-/** The enabled page with this slug, with its owner's id, or null. A page whose
+/** The enabled, published page with this slug, with its owner's id, or null. A page whose
  * CV was deleted is never served, even if its content outlived the CV. */
 export async function findPage(
   dir: string, slug: string
 ): Promise<{ userId: number; settings: PageSettings; content: PageContent } | null> {
   const match = (await allSettings(dir)).find((s) => s.settings.enabled && s.settings.slug === slug);
   if (!match) return null;
-  if (!(await Bun.file(path.join(dir, "cv", `${match.userId}.pdf`)).exists())) return null;
-  const content = await readContent(dir, match.userId);
+  if (!(await Bun.file(cvPath(dir, match.userId)).exists())) return null;
+  const content = await readPublished(dir, match.userId);
   return content ? { ...match, content } : null;
 }
 
@@ -396,8 +446,8 @@ export async function openToWorkPeople(dir: string): Promise<Person[]> {
   const out: Person[] = [];
   for (const { userId, settings } of await allSettings(dir)) {
     if (!settings.enabled || !settings.openToWork) continue;
-    if (!(await Bun.file(path.join(dir, "cv", `${userId}.pdf`)).exists())) continue;
-    const page = await readContent(dir, userId).catch(() => null);
+    if (!(await Bun.file(cvPath(dir, userId)).exists())) continue;
+    const page = await readPublished(dir, userId).catch(() => null);
     if (!page) continue;
     const c = page.content;
     out.push({ slug: settings.slug, name: c.name, headline: c.headline, skills: c.skills });

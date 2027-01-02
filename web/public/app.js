@@ -746,6 +746,8 @@ function showPage(page) {
   };
   if (page.error && page.status !== "generating") {
     pageInfo.textContent = page.error;
+  } else if (page.status === "review") {
+    pageInfo.textContent = t(page.live ? "page.reviewLive" : "page.review");
   } else if (page.status === "ready") {
     pageInfo.replaceChildren(t("page.live"), live(), page.edited ? t("page.liveEdited") : "");
   } else if (page.status === "outdated") {
@@ -754,15 +756,18 @@ function showPage(page) {
     pageInfo.textContent = PAGE_STATUS_KEYS[page.status] ? t(PAGE_STATUS_KEYS[page.status]) : "";
   }
 
+  if (page.status === "review") loadPagePreview();
+  else hidePagePreview();
+
   // Edit and remake once there's content; not while it's being made.
   pageEdited = page.edited;
   const editable = page.hasContent && page.enabled && page.status !== "generating";
   document.getElementById("pageActions").hidden = !editable;
   if (!editable) document.getElementById("pageEditor").hidden = true;
 
-  // The page is made in the background: check back until it's ready (about a minute at most).
+  // The page is made in the background: check back until it's done (5 minutes at most).
   if ((page.status === "generating" || page.status === "pending") && !page.error) {
-    if (pagePolls++ < 20) setTimeout(loadPageInfo, 3000);
+    if (pagePolls++ < 100) setTimeout(loadPageInfo, 3000);
   } else {
     pagePolls = 0;
   }
@@ -773,6 +778,57 @@ function showPageError(message) {
   pageInfo.hidden = false;
   pageInfo.textContent = message;
   pageInfo.className = "cv-status cv-status--error";
+}
+
+// Which draft the preview shows. Publishing names it, so a newer one can't go out unseen.
+let previewedDraft = null;
+let previewLoads = 0;
+
+function hidePagePreview() {
+  previewLoads++; // drop one still loading
+  previewedDraft = null;
+  document.getElementById("pagePreview").hidden = true;
+}
+
+async function loadPagePreview() {
+  const load = ++previewLoads;
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/preview", { headers: { Authorization: `Bearer ${jwt}` } });
+    const data = await res.json().catch(() => ({}));
+    if (load !== previewLoads) return;
+    if (!res.ok) throw new Error(data.error || "Couldn't load the preview");
+    if (data.draft !== previewedDraft) document.getElementById("pagePreviewFrame").srcdoc = data.html;
+    previewedDraft = data.draft;
+    document.getElementById("pagePreview").hidden = false;
+  } catch (err) {
+    if (load !== previewLoads) return;
+    hidePagePreview();
+    if (err.message === "Session expired") return logout();
+    showPageError(err.message);
+  }
+}
+
+async function publishPage() {
+  const button = document.getElementById("pagePublish");
+  button.disabled = true;
+  try {
+    const jwt = await getJwt();
+    const res = await fetch("/api/page/publish", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: previewedDraft }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Publishing failed");
+    showPage(data);
+  } catch (err) {
+    if (err.message === "Session expired") return logout();
+    await loadPageInfo();
+    showPageError(err.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 const CONTACT_STATUSES = ["off", "pending", "on"];
@@ -854,7 +910,8 @@ async function savePage(e) {
 }
 
 // ── Page editor ──────────────────────────────────────────────────────────────
-// The page's content as fields. Saving makes it the user's own: a new CV no
+// The page's content as fields. Saving makes a draft to publish, and makes the
+// content the user's own: a new CV no
 // longer changes it until they choose "Remake from CV".
 
 const PAGE_LISTS = [
@@ -1221,6 +1278,7 @@ document.getElementById("contactOff").addEventListener("click", () => {
   contactRequest("DELETE");
 });
 document.getElementById("pageForm").addEventListener("submit", savePage);
+document.getElementById("pagePublish").addEventListener("click", publishPage);
 document.getElementById("pageEditBtn").addEventListener("click", openPageEditor);
 document.getElementById("pageRemakeBtn").addEventListener("click", remakePage);
 document.getElementById("pageEditor").addEventListener("submit", savePageContent);

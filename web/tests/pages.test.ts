@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, unlink } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import {
-  cleanEdit, cvHash, findPage, openToWorkPeople, renderNotFound, renderPeople, searchPeople, renderPage, removeContent, slugFromHost, slugOwner,
+  cleanEdit, cvHash, draftId, findPage, openToWorkPeople, publishContent, publishExistingPages, readPublished, writeContent, renderNotFound, renderPeople, searchPeople, renderPage, removeContent, slugFromHost, slugOwner,
   slugProblem, tlsAllowed, writeSettings, type PageContent,
 } from "../lib/pages";
 
@@ -221,7 +221,10 @@ describe("storage lookups", () => {
     await mkdir(path.join(dir, "page-content"), { recursive: true });
     await Bun.write(path.join(dir, "cv", "1.pdf"), "%PDF-1.4 jane");
     await writeSettings(dir, 1, { enabled: true, slug: "jane", updatedAt: "" });
-    await Bun.write(path.join(dir, "page-content", "1.json"), JSON.stringify(page));
+    await publishContent(dir, 1, page);
+    await Bun.write(path.join(dir, "cv", "4.pdf"), "%PDF");
+    await writeSettings(dir, 4, { enabled: true, slug: "draft-only", updatedAt: "" });
+    await writeContent(dir, 4, page);
     await writeSettings(dir, 2, { enabled: false, slug: "off-page", updatedAt: "" });
     await writeSettings(dir, 3, { enabled: true, slug: "no-content", updatedAt: "" });
   });
@@ -247,10 +250,11 @@ describe("storage lookups", () => {
     expect(await tlsAllowed(dir, null, DOMAIN)).toBe(false);
   });
 
-  test("findPage serves only enabled pages that have content", async () => {
+  test("findPage serves only enabled pages that were published", async () => {
     expect((await findPage(dir, "jane"))?.userId).toBe(1);
     expect(await findPage(dir, "off-page")).toBeNull();
     expect(await findPage(dir, "no-content")).toBeNull();
+    expect(await findPage(dir, "draft-only")).toBeNull();
     expect(await findPage(dir, "free")).toBeNull();
   });
 
@@ -261,10 +265,48 @@ describe("storage lookups", () => {
     expect((await findPage(dir, "jane"))?.userId).toBe(1);
   });
 
+  test("publishing after the CV was deleted leaves nothing behind", async () => {
+    await publishContent(dir, 5, page);
+    expect(await readPublished(dir, 5)).toBeNull();
+  });
+
+  test("draftId changes with any edit", () => {
+    expect(draftId(page)).toBe(draftId(JSON.parse(JSON.stringify(page))));
+    expect(draftId({ ...page, content: { ...page.content, headline: "Other" } })).not.toBe(draftId(page));
+  });
+
   test("removeContent takes a page down without touching its settings", async () => {
     await removeContent(dir, 1);
     expect(await findPage(dir, "jane")).toBeNull();
     expect(await slugOwner(dir, "jane")).toBe(1);
+  });
+});
+
+describe("publishExistingPages", () => {
+  test("keeps live pages up, once, and publishes nothing that wasn't public", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "hireme-migrate-"));
+    try {
+      const add = async (id: number, enabled: boolean, cv: boolean) => {
+        await mkdir(path.join(dir, "pages"), { recursive: true });
+        await writeSettings(dir, id, { enabled, slug: `user-${id}`, updatedAt: "" });
+        await Bun.write(path.join(dir, "page-content", `${id}.json`), JSON.stringify(page));
+        if (cv) await Bun.write(path.join(dir, "cv", `${id}.pdf`), "%PDF");
+      };
+      await add(1, true, true);
+      await add(2, false, true);
+      await add(3, true, false);
+      await publishExistingPages(dir);
+      expect((await findPage(dir, "user-1"))?.userId).toBe(1);
+      expect(draftId((await readPublished(dir, 1))!)).toBe(draftId(page));
+      expect(await readPublished(dir, 2)).toBeNull();
+      expect(await readPublished(dir, 3)).toBeNull();
+      // A later start leaves drafts alone.
+      await add(4, true, true);
+      await publishExistingPages(dir);
+      expect(await findPage(dir, "user-4")).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -278,7 +320,7 @@ describe("people open to work", () => {
     await mkdir(path.join(dir, "pages"), { recursive: true });
     const add = async (id: number, settings: object, content: string | null, cv = true) => {
       await writeSettings(dir, id, { updatedAt: "", ...settings } as never);
-      if (content) await Bun.write(path.join(dir, "page-content", `${id}.json`), content);
+      if (content) await Bun.write(path.join(dir, "page-published", `${id}.json`), content);
       if (cv) await Bun.write(path.join(dir, "cv", `${id}.pdf`), "%PDF");
     };
     await add(1, { enabled: true, slug: "zoe", openToWork: true }, person("Zoe", "Data engineer", ["Python", "SQL"]));
